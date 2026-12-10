@@ -87,6 +87,9 @@ final class TestApp {
     func focus(_ window: TestWindow) throws { try send("focus \(window.title)") }
     func move(_ window: TestWindow, to r: Rect) throws { try send("move \(window.title) \(r.x) \(r.y) \(r.width) \(r.height)") }
 
+    /// Makes a window keep the aspect ratio `width:height` of its content, as the Android emulator does.
+    func keepRatio(_ window: TestWindow, width: Double, height: Double) throws { try send("ratio \(window.title) \(width) \(height)") }
+
     /// The title of the key window, or "-".
     func keyWindow() throws -> String { try send("key") }
 
@@ -254,6 +257,32 @@ final class Session {
             "\(window): expected \(expected[window]!), got \(E2E.frame(of: window).map { "\($0)" } ?? "nothing")"
         }
         Issue.record("Frames did not settle:\n\(report.joined(separator: "\n"))\n\(logTail())", sourceLocation: sourceLocation)
+    }
+
+    /// Waits until the window's frame stays the same for `period`, and returns that frame.
+    func expectSteadyFrame(
+        of window: TestWindow,
+        for period: Duration = .milliseconds(2500),
+        timeout: Duration = .seconds(10),
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws -> Rect? {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        var frames: [Rect] = []
+        var since = clock.now
+        while clock.now < deadline {
+            let frame = E2E.frame(of: window)
+            if let frame, frame == frames.last {
+                if clock.now - since >= period { return frame }
+            } else {
+                if let frame { frames.append(frame) }
+                since = clock.now
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let seen = frames.suffix(10).map { "\($0)" }.joined(separator: "\n")
+        Issue.record("The frame of \(window) did not stay the same for \(period). Last frames:\n\(seen)\n\(logTail())", sourceLocation: sourceLocation)
+        return nil
     }
 
     /// Waits until the window is the key window of the test app.
