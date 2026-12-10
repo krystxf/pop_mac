@@ -109,6 +109,31 @@ struct TilingE2ETests {
         try await session.expectFrames([a: area.half(.up), b: area.half(.down)])
     }
 
+    @Test func aWindowWithAFixedAspectRatioKeepsItsSizeInItsTile() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let phone = try session.app.open("Phone")
+        // Like the Android emulator, the window shrinks to a 9:20 frame a moment after each resize.
+        try session.app.keepRatio(phone, width: 9, height: 20)
+        try await session.expectFrames([a: area.half(.left)])
+        try await session.expectKeyWindow(phone)
+
+        // Pop Mac used to snap the window back to its whole tile, and the two never stopped.
+        let right = area.half(.right)
+        let inRight = try #require(await session.expectSteadyFrame(of: phone))
+        #expect(right.inset(by: -1).contains(inRight) && inRight.width < right.width - 2, "\(inRight) is not a smaller frame in \(right)")
+
+        // A new tile gets a new answer, which the window keeps too.
+        Keys.superPress(Keys.o)
+        try await session.expectFrames([a: area.half(.up)])
+        let down = area.half(.down)
+        let inDown = try #require(await session.expectSteadyFrame(of: phone))
+        #expect(down.inset(by: -1).contains(inDown) && inDown.width < down.width - 2, "\(inDown) is not a smaller frame in \(down)")
+    }
+
     @Test func restartKeepsTheLayout() async throws {
         let session = try Session()
         defer { session.close() }
