@@ -69,7 +69,7 @@ final class WindowManager {
     /// Tiled windows that were just closed. A native tab of the same app may take their tile.
     private var closingTabs: [WindowID: (pid: pid_t, frame: Rect)] = [:]
     /// Tiled windows that changed their frames by themselves: whether each snaps back if it left
-    /// its tile, and when it last changed.
+    /// its tile, and when its first change since the last check came.
     private var snapBackPending: [WindowID: (snaps: Bool, changed: Date)] = [:]
     private var snapBackScheduled = false
     private var verifyScheduled = false
@@ -493,7 +493,9 @@ final class WindowManager {
 
     /// Checks a tiled window that something else moved, and moves it back into its tile if `snaps`.
     private func scheduleSnapBack(_ id: WindowID, snaps: Bool) {
-        snapBackPending[id] = (snaps || snapBackPending[id]?.snaps == true, Date())
+        // The first change counts, so a later one cannot push a timely answer past its time.
+        let pending = snapBackPending[id]
+        snapBackPending[id] = (snaps || pending?.snaps == true, pending?.changed ?? Date())
         guard !snapBackScheduled else { return }
         snapBackScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -539,8 +541,8 @@ final class WindowManager {
     /// True if a window answered its tile with a smaller frame inside the tile, which it keeps.
     ///
     /// The Android emulator, for example, keeps the aspect ratio of its device.
-    /// `changed` is when the window's last event came. The check runs later, so the answer
-    /// time counts up to the event, not up to the check.
+    /// `changed` is when the window's first event since the last check came. The check runs
+    /// later, so the answer time counts up to the event, not up to the check.
     private func keepsOwnSize(_ id: WindowID, changed: Date) -> Bool {
         guard maximized[id] == nil, animator.target(of: id) == nil,
               let tile = lastApplied[id], let frame = Displays.onScreenFrame(of: id)

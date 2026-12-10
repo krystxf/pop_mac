@@ -38,6 +38,20 @@ struct OwnSizesTests {
         #expect(!sizes.isInPlace(7, frame: partlyOutside, tile: tile))
     }
 
+    @Test func aKeptWindowThatCrossesTheEdgeOfItsTileSnapsBack() {
+        var sizes = OwnSizes()
+        // Two points left of the tile still counts as inside it.
+        let atEdge = Rect(1124, 50, 474, 1082)
+        let kept = sizes.keeps(7, frame: atEdge, tile: tile, sinceSet: 0.8)
+        #expect(kept)
+        // Two more points are near the kept frame, but outside the tile.
+        let outside = Rect(1122, 50, 474, 1082)
+        let keptOutside = sizes.keeps(7, frame: outside, tile: tile, sinceSet: 0.8)
+        #expect(!keptOutside)
+        #expect(!sizes.isInPlace(7, frame: outside, tile: tile))
+        #expect(sizes.isInPlace(7, frame: atEdge, tile: tile))
+    }
+
     @Test func aWindowThatShrinksLongAfterPopMacSizedItSnapsBack() {
         var sizes = OwnSizes()
         let kept = sizes.keeps(7, frame: fitted, tile: tile, sinceSet: OwnSizes.answerTime + 1)

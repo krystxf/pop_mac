@@ -29,7 +29,7 @@ public struct OwnSizes {
             kept.removeValue(forKey: id)
             return false
         }
-        guard tile.inset(by: -Self.tolerance).contains(frame) else { return false }
+        guard Self.fits(frame, in: tile) else { return false }
         // A window answers Pop Mac's size, or it already keeps its own size in this tile.
         guard sinceSet <= Self.answerTime || kept[id]?.tile == tile else { return false }
         kept[id] = (tile, frame)
@@ -39,7 +39,12 @@ public struct OwnSizes {
     /// True if the window is at the frame that it keeps in `tile`, so the layout does not move it.
     public func isInPlace(_ id: WindowID, frame: Rect, tile: Rect) -> Bool {
         guard let entry = kept[id], entry.tile == tile else { return false }
-        return frame.approximatelyEquals(entry.frame, tolerance: Self.tolerance)
+        // Near the kept frame is not enough: a window that crossed the tile's edge goes back.
+        return frame.approximatelyEquals(entry.frame, tolerance: Self.tolerance) && Self.fits(frame, in: tile)
+    }
+
+    private static func fits(_ frame: Rect, in tile: Rect) -> Bool {
+        tile.inset(by: -tolerance).contains(frame)
     }
 
     /// Forgets the window, which took its whole tile or closed.

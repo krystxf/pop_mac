@@ -105,9 +105,14 @@ final class TestApp {
         guard let window = windows[title], let ratio = ratios[title] else { return }
         let frame = window.frame
         let content = window.contentRect(forFrameRect: frame)
-        let width = min(content.width, (content.height * ratio.width / ratio.height).rounded(.down))
-        let height = (width * ratio.height / ratio.width).rounded(.down)
-        // A frame that has the ratio already stays, so rounding cannot shrink it step by step.
+        // The side that limits the fit stays, and only the other side is rounded,
+        // so a frame that has the ratio already stays, and refits cannot shrink it step by step.
+        var width = content.width, height = content.height
+        if content.width * ratio.height <= content.height * ratio.width {
+            height = (width * ratio.height / ratio.width).rounded()
+        } else {
+            width = (height * ratio.width / ratio.height).rounded()
+        }
         guard abs(width - content.width) > 1 || abs(height - content.height) > 1 else { return }
         let titleBar = frame.height - content.height
         window.setFrame(NSRect(x: frame.minX, y: frame.maxY - height - titleBar, width: width, height: height + titleBar), display: true)
