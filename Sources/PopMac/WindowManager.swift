@@ -68,8 +68,9 @@ final class WindowManager {
     private var stackFollowers: [WindowID: [(id: WindowID, target: Rect)]] = [:]
     /// Tiled windows that were just closed. A native tab of the same app may take their tile.
     private var closingTabs: [WindowID: (pid: pid_t, frame: Rect)] = [:]
-    /// Tiled windows that changed their frames by themselves, and whether each snaps back if it left its tile.
-    private var snapBackPending: [WindowID: Bool] = [:]
+    /// Tiled windows that changed their frames by themselves: whether each snaps back if it left
+    /// its tile, and when it last changed.
+    private var snapBackPending: [WindowID: (snaps: Bool, changed: Date)] = [:]
     private var snapBackScheduled = false
     private var verifyScheduled = false
     /// Window-server frames can be translated across displays during a Space animation.
@@ -492,7 +493,7 @@ final class WindowManager {
 
     /// Checks a tiled window that something else moved, and moves it back into its tile if `snaps`.
     private func scheduleSnapBack(_ id: WindowID, snaps: Bool) {
-        snapBackPending[id] = snaps || snapBackPending[id] == true
+        snapBackPending[id] = (snaps || snapBackPending[id]?.snaps == true, Date())
         guard !snapBackScheduled else { return }
         snapBackScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -517,10 +518,10 @@ final class WindowManager {
         guard let autoTiler, !isMouseDown else { return }
 
         var tiled = Set<ObjectIdentifier>()
-        for (id, snaps) in ids {
+        for (id, entry) in ids {
             guard let window = windows[id], let fork = autoTiler.attached[id] else { continue }
-            if keepsOwnSize(id) { continue }
-            guard snaps else { continue }
+            if keepsOwnSize(id, changed: entry.changed) { continue }
+            guard entry.snaps else { continue }
             if window.isFullscreen {
                 // Native full screen moves the window to its own Space.
                 detachQuietly(id)
@@ -538,11 +539,14 @@ final class WindowManager {
     /// True if a window answered its tile with a smaller frame inside the tile, which it keeps.
     ///
     /// The Android emulator, for example, keeps the aspect ratio of its device.
-    private func keepsOwnSize(_ id: WindowID) -> Bool {
+    /// `changed` is when the window's last event came. The check runs later, so the answer
+    /// time counts up to the event, not up to the check.
+    private func keepsOwnSize(_ id: WindowID, changed: Date) -> Bool {
         guard maximized[id] == nil, animator.target(of: id) == nil,
               let tile = lastApplied[id], let frame = Displays.onScreenFrame(of: id)
         else { return false }
-        let sinceSet = Date().timeIntervalSince(lastSet[id] ?? .distantPast)
+        // A move by Pop Mac after the event makes the answer a fresh one.
+        let sinceSet = max(0, changed.timeIntervalSince(lastSet[id] ?? .distantPast))
         guard ownSizes.keeps(id, frame: frame, tile: tile, sinceSet: sinceSet) else { return false }
         Log.debug("window \(id) keeps its own frame \(frame) in its tile \(tile)")
         return true
