@@ -414,10 +414,12 @@ final class WindowManager {
         if case .windowCreated = event {} else if let element = event.window {
             known = lookup(element, pid: pid)
         }
-        // The window's kept answers are stale after any event but a move, which changes none of them.
-        // A dragged window sends moves all the time, and its app is slow to answer then.
-        if case .windowMoved = event {} else if let known {
-            windows[known]?.expireAnswers()
+        // The window's kept answers are stale after any event but a move or a change of focus, which
+        // change none of them. A dragged window sends moves all the time, and its app is slow to
+        // answer then. So is an app that just came to the front.
+        switch event {
+        case .windowMoved, .focusedWindowChanged: break
+        default: if let known { windows[known]?.expireAnswers() }
         }
 
         switch event {

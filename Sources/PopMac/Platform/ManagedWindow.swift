@@ -18,8 +18,8 @@ final class ManagedWindow {
 
     /// How long an answer stays good without an event from the window.
     ///
-    /// Every event of the window but a move ends it at once, so it only bounds how long a change
-    /// that sent no event goes unseen.
+    /// Every event of the window but a move or a change of focus ends it at once, so it only
+    /// bounds how long a change that sent no event goes unseen.
     private static let answerLifetime: TimeInterval = 2
     /// The last answer for each attribute, with the time it came. Used on the main thread only.
     private var answers: [String: (value: Any?, time: TimeInterval)] = [:]
