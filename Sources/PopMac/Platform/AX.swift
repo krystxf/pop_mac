@@ -121,8 +121,18 @@ enum AX {
     }
 
     static func windowID(_ element: AXUIElement) -> CGWindowID? {
+        if case let .value(id) = askWindowID(element) { return id }
+        return nil
+    }
+
+    /// Asks for an element's window number, and tells an app that is silent from an element without one.
+    static func askWindowID(_ element: AXUIElement) -> Answer<CGWindowID> {
         var id: CGWindowID = 0
-        return call(element, "window number") { _AXUIElementGetWindow(element, &id) } == .success && id != 0 ? id : nil
+        switch call(element, "window number", { _AXUIElementGetWindow(element, &id) }) {
+        case .success: return id != 0 ? .value(id) : .none
+        case .cannotComplete: return .silent
+        default: return .none
+        }
     }
 
     static func position(_ element: AXUIElement) -> CGPoint? {

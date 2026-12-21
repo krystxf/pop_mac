@@ -36,8 +36,8 @@ final class ManagedWindow {
 
     var appName: String { app.localizedName ?? "" }
     var bundleID: String { app.bundleIdentifier ?? "" }
-    /// An app reports every change of a title, so the title is kept for much longer than the rest.
-    var title: String { answer(kAXTitleAttribute, lifetime: 600) { AX.ask(element, kAXTitleAttribute) } ?? "" }
+    /// An app reports every change of a title, so the title is kept for longer than the rest.
+    var title: String { answer(kAXTitleAttribute, lifetime: 30) { AX.ask(element, kAXTitleAttribute) } ?? "" }
     var subrole: String? { answer(kAXSubroleAttribute) { AX.ask(element, kAXSubroleAttribute) } }
     var frame: Rect? { AX.frame(element) }
     var isMinimized: Bool { answer(kAXMinimizedAttribute) { AX.ask(element, kAXMinimizedAttribute) } ?? false }
