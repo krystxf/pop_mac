@@ -88,6 +88,24 @@ final class WindowManager {
     var isSwitchingSpaces: Bool { spaceSwitches.isSwitching(at: ProcessInfo.processInfo.systemUptime) }
     /// True while the left mouse button is down.
     private var isMouseDown: Bool { NSEvent.pressedMouseButtons & 1 != 0 }
+    /// What a second look at a window checks.
+    private enum SecondLook {
+        /// The window kept a frame of its own instead of this tile, and may never have taken the tile.
+        case ownSize(tile: Rect)
+        /// The window stayed larger than this size, which is now its learned minimum.
+        case minimum(refused: Size)
+    }
+
+    /// Windows that get a second look, and the uptime from which it is due.
+    ///
+    /// A busy app does not resize its window in time. The window then looks like one with a size
+    /// of its own, or with a minimum size, and would keep the wrong size for good. A few seconds
+    /// later the app is asked once more.
+    private var secondLooks: [WindowID: (due: TimeInterval, look: SecondLook)] = [:]
+    /// The tile that each window had second looks for, and how many. A tile gets two, the first
+    /// after two seconds and the last after eight more. A minimum gets one.
+    private var lookedAgain: [WindowID: (tile: Rect, count: Int)] = [:]
+    private var probedMinimums: [WindowID: Size] = [:]
     /// Whether each window is on the level of normal windows, and when the window server said so.
     private var levels: [WindowID: (normal: Bool, time: TimeInterval)] = [:]
     private var departureTimer: Timer?
@@ -648,12 +666,18 @@ final class WindowManager {
                 place(window, in: tile)
             case .keepsOwnSize:
                 Log.debug("window \(id) keeps its own frame \(frame) in its tile \(tile)")
+                if keeper.neverTookTile(id, tile: tile) { scheduleSecondLook(id, tile: tile) }
             case .refuses:
                 // A window that is larger than its tile gets a tile that fits, and its neighbors the rest.
                 if learnMinimum(id, target: tile, frame: frame) {
                     retile.insert(id)
+                    if probedMinimums[id] != minimumSizes[id] {
+                        let refused = Size(width: tile.width, height: tile.height)
+                        secondLooks[id] = (ProcessInfo.processInfo.systemUptime + 4, .minimum(refused: refused))
+                    }
                 } else {
                     Log.debug("window \(id) stays at \(frame), not in its tile \(tile)")
+                    scheduleSecondLook(id, tile: tile)
                 }
             case .givesUp:
                 Log.info("window \(id) keeps leaving its tile; it stays at \(frame)")
@@ -668,6 +692,73 @@ final class WindowManager {
     }
 
     /// Moves a window to its tile, and checks its frame when it arrives.
+    /// Plans one more try to put a window in `tile`, which it did not take.
+    private func scheduleSecondLook(_ id: WindowID, tile: Rect) {
+        let count = lookedAgain[id].flatMap { $0.tile == tile ? $0.count : nil } ?? 0
+        guard count < 2 else { return }
+        secondLooks[id] = (ProcessInfo.processInfo.systemUptime + (count == 0 ? 2 : 8), .ownSize(tile: tile))
+    }
+
+    /// Asks the apps of windows that kept a wrong size once more, now that they had time.
+    private func runSecondLooks() {
+        let now = ProcessInfo.processInfo.systemUptime
+        for (id, entry) in secondLooks where entry.due <= now {
+            // A window that still moves or waits for a check gets its look on a later turn.
+            guard animator.target(of: id) == nil, pendingChecks[id] == nil else { continue }
+            secondLooks.removeValue(forKey: id)
+            guard let window = windows[id], autoTiler?.isAttached(id) == true, maximized[id] == nil,
+                  Displays.onScreenFrame(of: id) != nil
+            else { continue }
+            switch entry.look {
+            case let .ownSize(tile):
+                guard lastApplied[id] == tile else { continue }
+                Log.debug("window \(id) is not in its tile \(tile); trying once more")
+                lookedAgain[id] = (tile, (lookedAgain[id].flatMap { $0.tile == tile ? $0.count : nil } ?? 0) + 1)
+                keeper.leftTile(id)
+                place(window, in: tile)
+            case let .minimum(refused):
+                guard let minimum = minimumSizes[id] else { continue }
+                probedMinimums[id] = minimum
+                probeMinimum(window, minimum: minimum, refused: refused)
+            }
+        }
+    }
+
+    /// Asks a window for the size that it refused, to see whether its learned minimum is real.
+    ///
+    /// A window with a real minimum does not change. A window that was only slow shrinks, loses
+    /// the minimum, and gets the tile that the layout meant for it. The app is asked off the main thread.
+    private func probeMinimum(_ window: ManagedWindow, minimum: Size, refused: Size) {
+        let id = window.id
+        // Accessibility elements may be used from any thread.
+        nonisolated(unsafe) let element = window.element
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let before = AX.size(element) else { return }
+            // Only the sides with a learned minimum are asked for.
+            let width = minimum.width > 0 ? refused.width : Double(before.width)
+            let height = minimum.height > 0 ? refused.height : Double(before.height)
+            AX.setSize(element, CGSize(width: width, height: height))
+            guard let after = AX.size(element) else { return }
+            let taken = Size(width: Double(after.width), height: Double(after.height))
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.minimumProbed(id, minimum: minimum, refused: refused, taken: taken) }
+            }
+        }
+    }
+
+    private func minimumProbed(_ id: WindowID, minimum: Size, refused: Size, taken: Size) {
+        guard var size = minimumSizes[id], size == minimum else { return }
+        // A side that got shorter than the minimum is not a minimum. What the window took instead is,
+        // unless that is the size it was asked for.
+        if size.width > 0, taken.width < size.width - 2 { size.width = taken.width > refused.width + 2 ? taken.width : 0 }
+        if size.height > 0, taken.height < size.height - 2 { size.height = taken.height > refused.height + 2 ? taken.height : 0 }
+        guard size != minimum else { return }
+        Log.debug("window \(id) takes \(taken.width) x \(taken.height) after all; its app was only slow")
+        minimumSizes[id] = size.width > 0 || size.height > 0 ? size : nil
+        keeper.leftTile(id)
+        autoTiler?.reflow(id)
+    }
+
     private func place(_ window: ManagedWindow, in tile: Rect) {
         let id = window.id
         lastSet[id] = Date()
@@ -728,6 +819,9 @@ final class WindowManager {
         lastApplied.removeValue(forKey: id)
         minimumSizes.removeValue(forKey: id)
         keeper.forget(id)
+        secondLooks.removeValue(forKey: id)
+        lookedAgain.removeValue(forKey: id)
+        probedMinimums.removeValue(forKey: id)
         levels.removeValue(forKey: id)
         pendingChecks.removeValue(forKey: id)
         floating.remove(id)
@@ -853,6 +947,7 @@ final class WindowManager {
 
         // A tiled window that is not at its tile goes there, also when its change sent no event.
         // The window server's frames need no call to the apps. The check asks the app.
+        if slowTurn { runSecondLooks() }
         // It runs on the slow turns only: while Mission Control shows the windows elsewhere, every
         // window would have its app asked on every turn.
         for window in onScreen where slowTurn && autoTiler.isAttached(window.id) && stackDrag == nil {
@@ -1094,6 +1189,8 @@ final class WindowManager {
         Log.debug("window \(id) leaves the tree")
         maximized.removeValue(forKey: id)
         keeper.leftTile(id)
+        secondLooks.removeValue(forKey: id)
+        lookedAgain.removeValue(forKey: id)
         guard let rect = prevRect.removeValue(forKey: id) else { return }
         pendingRestore[id] = rect
         guard !restoreScheduled else { return }
@@ -1742,15 +1839,21 @@ extension WindowManager: @preconcurrency TilingEnvironment {
     ///
     /// A target that fills the display along a side says nothing about a minimum
     /// on that side: some apps grow a window to the full display height.
+    ///
+    /// Neither does a window that fills the display along a side. No window needs all of it, and
+    /// a window of a busy app is still as long as its tile before, which often was. Such a
+    /// minimum would leave its neighbor no room at all.
     private func learnMinimum(_ id: WindowID, target: Rect, frame: Rect) -> Bool {
         let old = minimumSizes[id] ?? Size(width: 0, height: 0)
         var size = old
         let work = Displays.display(for: target, in: displays)?.workArea
         let full = 2 * settings.gapOuter + 2
-        if frame.width > target.width + 2, target.width < (work?.width ?? .infinity) - full {
+        let fullWidth = (work?.width ?? .infinity) - full
+        let fullHeight = (work?.height ?? .infinity) - full
+        if frame.width > target.width + 2, target.width < fullWidth, frame.width < fullWidth {
             size.width = max(size.width, frame.width)
         }
-        if frame.height > target.height + 2, target.height < (work?.height ?? .infinity) - full {
+        if frame.height > target.height + 2, target.height < fullHeight, frame.height < fullHeight {
             size.height = max(size.height, frame.height)
         }
         guard size != old else { return false }

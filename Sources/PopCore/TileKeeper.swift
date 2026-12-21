@@ -132,6 +132,14 @@ public struct TileKeeper {
         return frame.approximatelyEquals(kept, tolerance: Self.tolerance) && (Self.fits(frame, in: tile) || !entry.keepsOwnSize)
     }
 
+    /// True if the window keeps a size of its own in `tile` and never took the tile.
+    ///
+    /// Its app may only have been too busy to resize it, so it is worth one more try later.
+    public func neverTookTile(_ id: WindowID, tile: Rect) -> Bool {
+        guard let entry = entries[id], entry.tile == tile else { return false }
+        return entry.keepsOwnSize && !entry.reached
+    }
+
     /// How long to wait after a move of the window to `tile` before its frame says something.
     ///
     /// Each try waits longer, so a slow app gets time before its answer counts as a refusal.

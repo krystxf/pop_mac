@@ -15,10 +15,32 @@ import AppKit
 //     ratio <title> w h        makes the window keep the aspect ratio w:h of its content,
 //                              as the Android emulator does: a moment after each resize,
 //                              it shrinks to the largest such frame, and keeps its top-left corner
+//     busy <title> <seconds>   makes the window ignore every new frame for that long, like a window
+//                              of an app that is too busy to resize it
 //     area                     answers the work area of the main display: x y w h,
 //                              in top-left-origin coordinates
 //
 // The app quits when stdin closes, so it never outlives the test.
+
+/// A window that can ignore new frames for a while.
+final class BusyWindow: NSWindow {
+    var busyUntil = Date.distantPast
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        if Date() < busyUntil { return }
+        super.setFrame(frameRect, display: flag)
+    }
+
+    override func setFrameOrigin(_ point: NSPoint) {
+        if Date() < busyUntil { return }
+        super.setFrameOrigin(point)
+    }
+
+    override func setFrameTopLeftPoint(_ point: NSPoint) {
+        if Date() < busyUntil { return }
+        super.setFrameTopLeftPoint(point)
+    }
+}
 
 @MainActor
 final class TestApp {
@@ -37,7 +59,7 @@ final class TestApp {
         switch command {
         case "open":
             let area = screen.visibleFrame
-            let window = NSWindow(
+            let window = BusyWindow(
                 contentRect: NSRect(x: area.midX - 200, y: area.midY - 150, width: 400, height: 300),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered,
@@ -76,6 +98,11 @@ final class TestApp {
             guard numbers.count == 2, numbers.allSatisfy({ $0 > 0 }) else { return "error: ratio needs w h" }
             ratios[title] = NSSize(width: numbers[0], height: numbers[1])
             scheduleRefit(title)
+            return "ok"
+        case "busy":
+            guard let window = windows[title] as? BusyWindow else { return "error: no window \(title)" }
+            guard words.count > 2, let seconds = Double(words[2]) else { return "error: busy needs seconds" }
+            window.busyUntil = Date().addingTimeInterval(seconds)
             return "ok"
         case "area":
             // This app runs an event loop, so its screens are current, unlike the test process's.

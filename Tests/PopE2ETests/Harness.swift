@@ -91,6 +91,9 @@ final class TestApp {
     /// Makes a window keep the aspect ratio `width:height` of its content, as the Android emulator does.
     func keepRatio(_ window: TestWindow, width: Double, height: Double) throws { try send("ratio \(window.title) \(width) \(height)") }
 
+    /// Makes a window ignore every new frame for `seconds`, like a window of a busy app.
+    func keepBusy(_ window: TestWindow, for seconds: Double) throws { try send("busy \(window.title) \(seconds)") }
+
     /// The title of the key window, or "-".
     func keyWindow() throws -> String { try send("key") }
 

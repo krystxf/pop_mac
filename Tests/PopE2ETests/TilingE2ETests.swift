@@ -104,6 +104,22 @@ struct TilingE2ETests {
         try await session.expectFrames([a: area.half(.up), b: area.half(.down)])
     }
 
+    /// A window that does not resize in time looks like one with a minimum size. Pop Mac asks again later.
+    @Test func aWindowOfABusyAppGetsItsTileLater() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        try await session.expectKeyWindow(b, bringForward: true)
+
+        try session.app.keepBusy(a, for: 2.5)
+        Keys.superPress(Keys.o)
+        try await session.expectFrames([a: area.half(.up), b: area.half(.down)], timeout: .seconds(12))
+    }
+
     @Test func aWindowAboveTheOthersFloats() async throws {
         let session = try Session()
         defer { session.close() }
