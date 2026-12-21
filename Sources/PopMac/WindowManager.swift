@@ -125,6 +125,16 @@ final class WindowManager {
     private var offscreenStrikes: [WindowID: Int] = [:]
     /// How many checks in a row found each tilable window on screen but untiled.
     private var untiledStrikes: [WindowID: Int] = [:]
+    /// An Accessibility element as a dictionary key. Two elements for the same window are equal.
+    private struct ElementKey: Hashable {
+        let element: AXUIElement
+
+        static func == (a: ElementKey, b: ElementKey) -> Bool { CFEqual(a.element, b.element) }
+        func hash(into hasher: inout Hasher) { hasher.combine(CFHash(element)) }
+    }
+
+    /// The window numbers of elements that an app was asked about, with the app's process.
+    private var windowNumbers: [ElementKey: (pid: pid_t, id: WindowID)] = [:]
     /// The Spaces whose windows were all asked for once.
     private var scannedSpaces: Set<WorkspaceKey> = []
     /// Windows that were turned down because they are no standard windows, and until when that holds.
@@ -355,6 +365,7 @@ final class WindowManager {
         }
         observers.removeValue(forKey: pid)
         hiddenTrees.removeValue(forKey: pid)
+        windowNumbers = windowNumbers.filter { $0.value.pid != pid }
     }
 
     // MARK: - Windows
@@ -365,7 +376,7 @@ final class WindowManager {
         // A window that is tracked already is found without a call to its app. Safari takes
         // up to half a second to say the number of one window.
         if let known = windows.values.first(where: { $0.pid == observer.pid && CFEqual($0.element, element) }) { return known }
-        guard let id = AX.windowID(element) else { return nil }
+        guard let id = windowNumber(of: element, pid: observer.pid) else { return nil }
         if let existing = windows[id] { return existing }
 
         let window = ManagedWindow(id: id, element: element, app: observer.app, pid: observer.pid, appElement: observer.element)
@@ -417,8 +428,22 @@ final class WindowManager {
     /// It matters during animations, which send many move events.
     private func lookup(_ element: AXUIElement, pid: pid_t) -> WindowID? {
         if let window = windows.values.first(where: { $0.pid == pid && CFEqual($0.element, element) }) { return window.id }
-        if let id = AX.windowID(element), windows[id] != nil { return id }
+        if let id = windowNumber(of: element, pid: pid), windows[id] != nil { return id }
         return nil
+    }
+
+    /// The window number of an element. The app is asked once for each element, and the answer is kept.
+    ///
+    /// An app sends events about windows that are not tracked too, as popovers. Each event is
+    /// looked up more than once, and Safari takes up to half a second for one answer.
+    private func windowNumber(of element: AXUIElement, pid: pid_t) -> WindowID? {
+        let key = ElementKey(element: element)
+        if let known = windowNumbers[key] { return known.id }
+        guard let id = AX.windowID(element) else { return nil }
+        // An app makes new elements all the time, so the oldest answers go.
+        if windowNumbers.count >= 512 { windowNumbers.removeAll() }
+        windowNumbers[key] = (pid, id)
+        return id
     }
 
     /// The focused window of the app in front.
