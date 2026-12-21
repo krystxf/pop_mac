@@ -111,6 +111,8 @@ final class WindowManager {
     /// after two seconds and the last after eight more. A minimum gets one.
     private var lookedAgain: [WindowID: (tile: Rect, count: Int)] = [:]
     private var probedMinimums: [WindowID: Size] = [:]
+    /// The frame that each window had when it got its current tile.
+    private var beforeTile: [WindowID: (tile: Rect, frame: Rect)] = [:]
     /// Whether each window is on the level of normal windows, and when the window server said so.
     private var levels: [WindowID: (normal: Bool, time: TimeInterval)] = [:]
     private var departureTimer: Timer?
@@ -734,6 +736,10 @@ final class WindowManager {
     /// Moves a window to its tile, and checks its frame when it arrives.
     /// Plans one more try to put a window in `tile`, which it did not take.
     private func scheduleSecondLook(_ id: WindowID, tile: Rect) {
+        // A window that moved since it got the tile was not too busy: its app answered with this
+        // frame, as a terminal does, whose size is a whole number of characters.
+        if let before = beforeTile[id], before.tile == tile, let now = Displays.onScreenFrame(of: id),
+           !now.approximatelyEquals(before.frame, tolerance: 2) { return }
         let count = lookedAgain[id].flatMap { $0.tile == tile ? $0.count : nil } ?? 0
         guard count < 2 else { return }
         secondLooks[id] = (ProcessInfo.processInfo.systemUptime + (count == 0 ? 2 : 8), .ownSize(tile: tile))
@@ -862,6 +868,7 @@ final class WindowManager {
         secondLooks.removeValue(forKey: id)
         lookedAgain.removeValue(forKey: id)
         probedMinimums.removeValue(forKey: id)
+        beforeTile.removeValue(forKey: id)
         levels.removeValue(forKey: id)
         pendingChecks.removeValue(forKey: id)
         floating.remove(id)
@@ -1837,6 +1844,9 @@ extension WindowManager: @preconcurrency TilingEnvironment {
             if maxWidth > 0, target.width > maxWidth {
                 target.x += ((target.width - maxWidth) / 2).rounded()
                 target.width = maxWidth
+            }
+            if lastApplied[id] != target {
+                beforeTile[id] = Displays.onScreenFrame(of: id).map { (target, $0) }
             }
             lastApplied[id] = target
             keeper.assigned(id, tile: target)
