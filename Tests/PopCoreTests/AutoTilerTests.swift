@@ -580,3 +580,39 @@ struct AutoTilerTests {
         #expect(env.rects[1] == Rect(0, 0, 1600, 1000))
     }
 }
+
+struct SplitPositionTests {
+    let env = FakeEnv()
+    let tiler: AutoTiler
+
+    init() {
+        tiler = AutoTiler(env: env, gapInner: 8)
+    }
+
+    @Test func theSecondWindowGetsAnEqualHalfWithSmartGaps() {
+        env.gapOuter = 4
+        env.smartGaps = true
+        env.open(tiler, 1)
+        #expect(env.rects[1] == Rect(0, 0, 1600, 1000))
+        env.open(tiler, 2)
+        // The outer gap appears with the second window. The split is in the middle of what is left.
+        #expect(env.rects[1] == Rect(4, 4, 792, 992))
+        #expect(env.rects[2] == Rect(804, 4, 792, 992))
+    }
+
+    @Test func aDisplayChangeKeepsTheTopSplit() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        env.open(tiler, 3)
+        // Window 1 closes, and the split between 2 and 3 becomes the top split.
+        tiler.resizeTile(3, to: Rect(804, 704, 796, 296))
+        tiler.detachWindow(1)
+        #expect(env.rects[2] == Rect(0, 0, 1600, 696))
+        #expect(env.rects[3] == Rect(0, 704, 1600, 296))
+
+        env.screens[1] = Rect(0, 0, 1600, 500)
+        tiler.updateAllToplevels()
+        #expect(env.rects[2] == Rect(0, 0, 1600, 346))
+        #expect(env.rects[3] == Rect(0, 354, 1600, 146))
+    }
+}

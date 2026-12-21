@@ -58,7 +58,7 @@ struct TilingE2ETests {
         let a = try session.app.open("A")
         let b = try session.app.open("B")
         try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
-        try await session.expectKeyWindow(b)
+        try await session.expectKeyWindow(b, bringForward: true)
 
         Keys.superPress(Keys.left)
         try await session.expectKeyWindow(a)
@@ -72,17 +72,11 @@ struct TilingE2ETests {
         let area = try session.app.workArea()
         let a = try session.app.open("A")
         let b = try session.app.open("B")
-        // The app can acknowledge creation before the window server publishes its frame.
-        var initialFrame: Rect?
-        let frameAvailable = try await waitUntil(timeout: .seconds(5)) {
-            initialFrame = E2E.frame(of: b)
-            return initialFrame != nil
-        }
-        try #require(frameAvailable, "Window B did not appear in the window server")
-        let originalFrame = try #require(initialFrame)
+        // A window grows while it opens, and the window server reports each step. Wait for the final frame.
+        let originalFrame = try #require(await session.expectSteadyFrame(of: b, for: .milliseconds(500)))
         try session.startPopMac()
         try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
-        try await session.expectKeyWindow(b)
+        try await session.expectKeyWindow(b, bringForward: true)
 
         // B floats at its size from before tiling, and A takes the whole area.
         Keys.superPress(Keys.g)
@@ -91,6 +85,7 @@ struct TilingE2ETests {
         // of rounding, as they do for tiled windows on different display scales.
         try await session.expectFrames([b: originalFrame])
 
+        try await session.expectKeyWindow(b, bringForward: true)
         Keys.superPress(Keys.g)
         try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
     }
@@ -103,10 +98,72 @@ struct TilingE2ETests {
         let a = try session.app.open("A")
         let b = try session.app.open("B")
         try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
-        try await session.expectKeyWindow(b)
+        try await session.expectKeyWindow(b, bringForward: true)
 
         Keys.superPress(Keys.o)
         try await session.expectFrames([a: area.half(.up), b: area.half(.down)])
+    }
+
+    @Test func aWindowAboveTheOthersFloats() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        try await session.expectFrames([a: area])
+
+        // Like the picture-in-picture window of a video call: a standard window that can
+        // resize, but that its app keeps above the others.
+        let pip = try session.app.open("PiP", floating: true)
+        let frame = try #require(await session.expectSteadyFrame(of: pip, for: .seconds(1)))
+        #expect(frame.width < area.width / 2, "The floating window was tiled: \(frame)")
+        try await session.expectFrames([a: area])
+    }
+
+    @Test func aWindowThatLeavesItsTileGoesBack() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        let right = area.half(.right)
+        try await session.expectFrames([a: area.half(.left), b: right])
+
+        // Many apps restore a window's old frame a moment after they opened the window.
+        // Pop Mac used to take such a change for an echo of its own move, and left the window there.
+        try session.app.move(b, to: Rect(right.x + 40, right.y + 40, 300, 200))
+        try await session.expectFrames([a: area.half(.left), b: right])
+
+        // Later, and partly outside the tile.
+        try await Task.sleep(for: .seconds(1))
+        try session.app.move(b, to: Rect(area.x + 50, area.y + 50, 400, 300))
+        try await session.expectFrames([a: area.half(.left), b: right])
+    }
+
+    @Test func aWindowWithAFixedAspectRatioKeepsItsSizeInItsTile() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let phone = try session.app.open("Phone")
+        // Like the Android emulator, the window shrinks to a 9:20 frame a moment after each resize.
+        try session.app.keepRatio(phone, width: 9, height: 20)
+        try await session.expectFrames([a: area.half(.left)])
+        try await session.expectKeyWindow(phone, bringForward: true)
+
+        // Pop Mac used to snap the window back to its whole tile, and the two never stopped.
+        let right = area.half(.right)
+        let inRight = try #require(await session.expectSteadyFrame(of: phone))
+        #expect(right.inset(by: -1).contains(inRight) && inRight.width < right.width - 2, "\(inRight) is not a smaller frame in \(right)")
+
+        // A new tile gets a new answer, which the window keeps too.
+        Keys.superPress(Keys.o)
+        try await session.expectFrames([a: area.half(.up)])
+        let down = area.half(.down)
+        let inDown = try #require(await session.expectSteadyFrame(of: phone))
+        #expect(down.inset(by: -1).contains(inDown) && inDown.width < down.width - 2, "\(inDown) is not a smaller frame in \(down)")
     }
 
     @Test func restartKeepsTheLayout() async throws {
@@ -117,7 +174,7 @@ struct TilingE2ETests {
         let a = try session.app.open("A")
         let b = try session.app.open("B")
         try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
-        try await session.expectKeyWindow(b)
+        try await session.expectKeyWindow(b, bringForward: true)
 
         // A fresh start splits a wide display left and right. Top and bottom must come from the saved layout.
         Keys.superPress(Keys.o)

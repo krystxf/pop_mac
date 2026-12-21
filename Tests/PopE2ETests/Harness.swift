@@ -78,8 +78,9 @@ final class TestApp {
         try process.run()
     }
 
-    func open(_ title: String) throws -> TestWindow {
-        let answer = try send("open \(title)")
+    /// Opens a window. A floating window stays above the other windows, like a picture-in-picture window.
+    func open(_ title: String, floating: Bool = false) throws -> TestWindow {
+        let answer = try send("open \(title)" + (floating ? " floating" : ""))
         return try TestWindow(id: #require(CGWindowID(answer)), title: title)
     }
 
@@ -87,8 +88,22 @@ final class TestApp {
     func focus(_ window: TestWindow) throws { try send("focus \(window.title)") }
     func move(_ window: TestWindow, to r: Rect) throws { try send("move \(window.title) \(r.x) \(r.y) \(r.width) \(r.height)") }
 
+    /// Makes a window keep the aspect ratio `width:height` of its content, as the Android emulator does.
+    func keepRatio(_ window: TestWindow, width: Double, height: Double) throws { try send("ratio \(window.title) \(width) \(height)") }
+
     /// The title of the key window, or "-".
     func keyWindow() throws -> String { try send("key") }
+
+    /// True if the app is the active app, so that Pop Mac's key bindings act on its windows.
+    func isActive() throws -> Bool { try send("active") == "yes" }
+
+    /// Makes the app the active app.
+    ///
+    /// macOS can refuse an app that activates itself, as when another app took the focus meanwhile.
+    /// A request through Accessibility is not refused.
+    func activate() {
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    }
 
     /// The size of a window's content, without its title bar.
     func contentSize(of window: TestWindow) throws -> Size {
@@ -256,11 +271,55 @@ final class Session {
         Issue.record("Frames did not settle:\n\(report.joined(separator: "\n"))\n\(logTail())", sourceLocation: sourceLocation)
     }
 
-    /// Waits until the window is the key window of the test app.
-    func expectKeyWindow(_ window: TestWindow, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        if try await waitUntil(timeout: .seconds(5), { try app.keyWindow() == window.title }) { return }
+    /// Waits until the window's frame stays the same for `period`, and returns that frame.
+    func expectSteadyFrame(
+        of window: TestWindow,
+        for period: Duration = .milliseconds(2500),
+        timeout: Duration = .seconds(10),
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws -> Rect? {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        var frames: [Rect] = []
+        var since = clock.now
+        while clock.now < deadline {
+            let frame = E2E.frame(of: window)
+            if let frame, frame == frames.last {
+                if clock.now - since >= period { return frame }
+            } else {
+                if let frame { frames.append(frame) }
+                since = clock.now
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let seen = frames.suffix(10).map { "\($0)" }.joined(separator: "\n")
+        Issue.record("The frame of \(window) did not stay the same for \(period). Last frames:\n\(seen)\n\(logTail())", sourceLocation: sourceLocation)
+        return nil
+    }
+
+    /// Waits until the window is the key window of the test app, and the test app is the active app.
+    ///
+    /// Pop Mac's key bindings act on the focused window of the active app. The test app is made
+    /// active if it is not: its own activation at `open` can be refused.
+    ///
+    /// - Parameter bringForward: True to also make the window the key window, before a test
+    ///   presses keys. False to check that Pop Mac moved the focus to the window.
+    func expectKeyWindow(_ window: TestWindow, bringForward: Bool = false, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let focused = try await waitUntil(timeout: .seconds(5)) {
+            let isKey = try app.keyWindow() == window.title
+            let isActive = try app.isActive()
+            if isKey, isActive { return true }
+            if bringForward { try app.focus(window) }
+            if !isActive { app.activate() }
+            return false
+        }
+        if focused { return }
         let actual = try app.keyWindow()
-        Issue.record("Expected \(window) to be the key window, got \(actual)\n\(logTail())", sourceLocation: sourceLocation)
+        let active = try app.isActive()
+        Issue.record(
+            "Expected \(window) to be the key window of the active app, got \(actual), active: \(active)\n\(logTail())",
+            sourceLocation: sourceLocation
+        )
     }
 
     /// The end of Pop Mac's log, to explain a failure.

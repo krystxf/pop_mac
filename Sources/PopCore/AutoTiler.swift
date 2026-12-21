@@ -98,8 +98,12 @@ public final class AutoTiler {
         if !fork.smartGapped {
             rect = rect.inset(by: env.gapOuter)
         }
+        // The split stays where it is in proportion. `prevRatio` is only the last split that
+        // the user set, and other changes move the split too, as when a window closes.
+        var ratio = fork.length > 0 ? fork.lengthLeft / fork.length : fork.prevRatio
+        if !(ratio.isFinite && ratio > 0 && ratio < 1) { ratio = fork.prevRatio }
         fork.area = rect
-        fork.lengthLeft = (fork.prevRatio * fork.length).rounded()
+        fork.lengthLeft = (ratio * fork.length).rounded()
         tile(fork, area: fork.area)
     }
 
@@ -111,11 +115,14 @@ public final class AutoTiler {
     }
 
     /// Clears the smart gap of a top-level fork when it gains a second branch.
-    private func unsmartGap(_ fork: Fork) {
-        if fork.isToplevel, fork.smartGapped, let rect = outerArea(fork.workspace.monitor) {
-            fork.smartGapped = false
-            fork.area = rect
-        }
+    ///
+    /// Returns true if the fork's area changed.
+    @discardableResult
+    private func unsmartGap(_ fork: Fork) -> Bool {
+        guard fork.isToplevel, fork.smartGapped, let rect = outerArea(fork.workspace.monitor) else { return false }
+        fork.smartGapped = false
+        fork.area = rect
+        return true
     }
 
     // MARK: - Attaching
@@ -145,7 +152,8 @@ public final class AutoTiler {
         guard let fork = forest.attachWindow(onto: onto, new: window, placeBy: moveBy, stackAtEnd: stackAtEnd) else {
             return false
         }
-        if fork.right != nil { unsmartGap(fork) }
+        // The fork was split in the middle of its area without the outer gap. Split the new area.
+        if fork.right != nil, unsmartGap(fork) { fork.setRatio(fork.length / 2) }
         tile(fork, area: fork.area)
         return true
     }

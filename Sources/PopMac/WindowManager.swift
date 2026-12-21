@@ -54,10 +54,17 @@ final class WindowManager {
     private var mouse: MouseMonitor?
     private var signalSource: DispatchSourceSignal?
     var tileMode: TileMode?
-    /// Windows to check after a move: the frame they should have, and whether it was set twice.
-    private var pendingVerify: [WindowID: (target: Rect, retried: Bool)] = [:]
+    /// Tiled windows to compare with their tiles: when each one's change was noticed, and when to look.
+    private var pendingChecks: [WindowID: (noticed: Date, due: Date)] = [:]
+    /// When the next look at `pendingChecks` runs.
+    private var checkWake: Date?
+    /// When the checks last had to wait, for example for the mouse button. In seconds since the system started.
+    private var lastHeld = -TimeInterval.infinity
     /// The smallest size each window accepted, learned when it refused a smaller tile.
     private var minimumSizes: [WindowID: Size] = [:]
+    /// Knows the windows that do not take their tile: they keep a size of their own, such as
+    /// the Android emulator, or they are larger than the tile.
+    private var keeper = TileKeeper()
     /// When Pop Mac last moved each window, so the window's own move events can be ignored.
     private var lastSet: [WindowID: Date] = [:]
     /// The tile that each window last received.
@@ -66,9 +73,6 @@ final class WindowManager {
     private var stackFollowers: [WindowID: [(id: WindowID, target: Rect)]] = [:]
     /// Tiled windows that were just closed. A native tab of the same app may take their tile.
     private var closingTabs: [WindowID: (pid: pid_t, frame: Rect)] = [:]
-    private var snapBackPending = Set<WindowID>()
-    private var snapBackScheduled = false
-    private var verifyScheduled = false
     /// Window-server frames can be translated across displays during a Space animation.
     private(set) var spaceSwitches = SpaceSwitchClock()
     private var spaceScan: DispatchWorkItem?
@@ -405,13 +409,12 @@ final class WindowManager {
                 // The outline would trail a window that the mouse moves. It returns at mouse-up.
                 if isMouseDown { hint.hide() } else { scheduleHint() }
             }
-            if let known,
-               // Mouse drags are handled at mouse-up. Anything else snaps back to its tile,
-               // once a Space switch has settled.
-               autoTiler?.isAttached(known) == true, !isMouseDown,
-               Date().timeIntervalSince(lastSet[known] ?? .distantPast) > 0.5
-            {
-                scheduleSnapBack(known)
+            // Mouse drags are handled at mouse-up. Any other change is compared with the tile.
+            // Most events are echoes of Pop Mac's own move, and find the window in place.
+            if isMouseDown {
+                lastHeld = ProcessInfo.processInfo.systemUptime
+            } else if let known, autoTiler?.isAttached(known) == true {
+                scheduleCheck(known, after: 0.3)
             }
 
         case .titleChanged:
@@ -489,46 +492,129 @@ final class WindowManager {
         return nil
     }
 
-    /// Moves tiled windows back into their tiles after something else moved them.
-    private func scheduleSnapBack(_ id: WindowID) {
-        snapBackPending.insert(id)
-        guard !snapBackScheduled else { return }
-        snapBackScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            MainActor.assumeIsolated { self?.snapBack() }
+    /// Compares a tiled window with its tile after `delay`.
+    ///
+    /// The first notice counts, so a later change cannot push the look back.
+    private func scheduleCheck(_ id: WindowID, after delay: TimeInterval) {
+        guard pendingChecks[id] == nil else { return }
+        let now = Date()
+        pendingChecks[id] = (now, now.addingTimeInterval(delay))
+        wakeChecks(at: now.addingTimeInterval(delay))
+    }
+
+    /// Runs the checks at `date`, unless an earlier run is set already. That run sets the next one.
+    private func wakeChecks(at date: Date) {
+        if let checkWake, checkWake <= date { return }
+        checkWake = date
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, date.timeIntervalSinceNow) + 0.01) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.checkWake == date { self.checkWake = nil }
+                self.runChecks()
+            }
         }
     }
 
-    private func snapBack() {
-        snapBackScheduled = false
-        let wait = spaceSwitches.remaining(at: ProcessInfo.processInfo.systemUptime)
-        if wait > 0 {
-            // The frames are wrong while a Space switch settles. The windows wait, and go
-            // after the Space scan, which first moves windows that changed Space to their trees.
-            snapBackScheduled = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait + 0.05) { [weak self] in
-                MainActor.assumeIsolated { self?.snapBack() }
-            }
+    /// Moves the tiled windows that are due and not at their tiles there.
+    ///
+    /// This is what keeps every window in its tile. A window can miss its tile for many reasons:
+    /// its app was busy, it still animated, or it restored an old frame after it opened. The
+    /// window goes to its tile again, a few times, until it is there or `keeper` lets it be.
+    private func runChecks() {
+        guard !pendingChecks.isEmpty else { return }
+        guard let autoTiler else {
+            pendingChecks.removeAll()
             return
         }
-        let ids = snapBackPending
-        snapBackPending.removeAll()
-        guard let autoTiler, !isMouseDown else { return }
+        let now = Date()
+        // The frames are wrong while a Space switch settles, and a window that the mouse holds
+        // is not in its tile on purpose. The checks wait, and nothing is lost.
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let wait = spaceSwitches.remaining(at: uptime)
+        var held = isMouseDown || stackDrag != nil || SpaceMover.isMoving
+            || mouse?.isBusy(generation: spaceSwitches.generation) == true
+        // Right after the button went up, the drop of a dragged window may not be known yet.
+        if held { lastHeld = uptime } else { held = uptime - lastHeld < 0.3 }
+        if wait > 0 || held {
+            let later = now.addingTimeInterval(wait > 0 ? wait + 0.05 : 0.2)
+            for (id, entry) in pendingChecks where entry.due < later {
+                pendingChecks[id]?.due = later
+            }
+            wakeChecks(at: later)
+            return
+        }
 
-        var tiled = Set<ObjectIdentifier>()
-        for id in ids {
-            guard let window = windows[id], let fork = autoTiler.attached[id] else { continue }
+        let followers = Set(stackFollowers.values.joined().map(\.id))
+        var retile = Set<WindowID>()
+        for (id, entry) in pendingChecks where entry.due <= now {
+            // A window that glides, or waits for its stack's selected tab, is checked when it arrives.
+            guard let window = windows[id], autoTiler.isAttached(id), let tile = lastApplied[id], maximized[id] == nil,
+                  animator.target(of: id) == nil, !followers.contains(id)
+            else {
+                pendingChecks.removeValue(forKey: id)
+                continue
+            }
+            // An app needs a moment to apply a frame, and more after each try.
+            let ready = (lastSet[id] ?? .distantPast).addingTimeInterval(keeper.settleTime(id, tile: tile))
+            if now < ready {
+                pendingChecks[id]?.due = ready
+                continue
+            }
+            pendingChecks.removeValue(forKey: id)
+            if Displays.isNormalLevel(id) == false {
+                // The window went above the others after it got its tile, or its level was not
+                // known yet then. It floats, back at its frame from before.
+                Log.debug("window \(id) stays above the other windows; floating it")
+                autoTiler.detachWindow(id)
+                continue
+            }
             if window.isFullscreen {
                 // Native full screen moves the window to its own Space.
                 detachQuietly(id)
                 continue
             }
-            let top = autoTiler.forest.toplevel(of: fork)
-            if tiled.insert(ObjectIdentifier(top)).inserted {
-                Log.debug("window \(id) left its tile; snapping back")
-                // A window that is in its tile does not move.
-                autoTiler.tile(top, area: top.area)
+            // The window server knows a window in its tile without a call to the app. For any other
+            // frame the app answers: the window server reports thumbnails in Mission Control.
+            // A silent app is tiled again when it answers.
+            let server = Displays.onScreenFrame(of: id)
+            guard let frame = server?.approximatelyEquals(tile, tolerance: 1) == true ? server : window.frame else { continue }
+
+            let sinceSet = max(0, entry.noticed.timeIntervalSince(lastSet[id] ?? .distantPast))
+            switch keeper.check(id, frame: frame, tile: tile, sinceSet: sinceSet, now: ProcessInfo.processInfo.systemUptime) {
+            case .inPlace:
+                if frame.approximatelyEquals(tile, tolerance: 2) { forgetMinimum(id, accepted: frame) }
+            case .place:
+                Log.debug("window \(id) is at \(frame), not in its tile \(tile); moving it there")
+                place(window, in: tile)
+            case .keepsOwnSize:
+                Log.debug("window \(id) keeps its own frame \(frame) in its tile \(tile)")
+            case .refuses:
+                // A window that is larger than its tile gets a tile that fits, and its neighbors the rest.
+                if learnMinimum(id, target: tile, frame: frame) {
+                    retile.insert(id)
+                } else {
+                    Log.debug("window \(id) stays at \(frame), not in its tile \(tile)")
+                }
+            case .givesUp:
+                Log.info("window \(id) keeps leaving its tile; it stays at \(frame)")
             }
+        }
+
+        scheduleHint()
+        for id in retile {
+            autoTiler.reflow(id)
+        }
+        if let next = pendingChecks.values.map(\.due).min() { wakeChecks(at: next) }
+    }
+
+    /// Moves a window to its tile, and checks its frame when it arrives.
+    private func place(_ window: ManagedWindow, in tile: Rect) {
+        let id = window.id
+        lastSet[id] = Date()
+        move(window, to: tile) { [weak self] in
+            guard let self else { return }
+            arrived(id, at: tile)
+            placeFollowers(of: id)
         }
     }
 
@@ -570,6 +656,8 @@ final class WindowManager {
         lastSet.removeValue(forKey: id)
         lastApplied.removeValue(forKey: id)
         minimumSizes.removeValue(forKey: id)
+        keeper.forget(id)
+        pendingChecks.removeValue(forKey: id)
         floating.remove(id)
         forceTile.remove(id)
         maximized.removeValue(forKey: id)
@@ -686,9 +774,20 @@ final class WindowManager {
     private func checkDepartedWindows() {
         guard !isSwitchingSpaces, let autoTiler, !isMouseDown, !SpaceMover.isMoving else { return }
 
-        let visible = Set(Displays.onScreenWindowIDs())
+        let onScreen = Displays.onScreenWindows()
+        let visible = Set(onScreen.map(\.id))
         let visibleKeys = Set(displays.map { currentKey(of: $0) })
         var strikes: [WindowID: Int] = [:]
+
+        // A tiled window that is not at its tile goes there, also when its change sent no event.
+        // The window server's frames need no call to the apps. The check asks the app.
+        for window in onScreen where autoTiler.isAttached(window.id) && stackDrag == nil {
+            let id = window.id
+            guard pendingChecks[id] == nil, animator.target(of: id) == nil, maximized[id] == nil, let tile = lastApplied[id],
+                  !window.frame.approximatelyEquals(tile, tolerance: 2), !keeper.isInPlace(id, frame: window.frame, tile: tile)
+            else { continue }
+            scheduleCheck(id, after: 0.3)
+        }
 
         // A window whose title now matches a user's float rule leaves its tile.
         for id in Array(autoTiler.attached.keys) where visible.contains(id) && !forceTile.contains(id) {
@@ -816,6 +915,10 @@ final class WindowManager {
         // The checks that need no answer from the window's app come first.
         guard let window = windows[id], !floating.contains(id), !window.isHidden,
               window.isStandard, !window.isMinimized, !window.isFullscreen else { return false }
+        // A window that its app keeps above the others floats, like Meet's picture-in-picture window.
+        // The window server knows the level without a call to the app. A window that it does
+        // not know yet waits: it is looked at again a moment after it opened.
+        guard Displays.isNormalLevel(id) == true else { return false }
         if matchesFloatRule(window) {
             return forceTile.contains(id)
         }
@@ -901,6 +1004,7 @@ final class WindowManager {
     /// Returns a window to its pre-tiling frame, unless it is re-attached in the same turn.
     private func onTileDetach(_ id: WindowID) {
         maximized.removeValue(forKey: id)
+        keeper.leftTile(id)
         guard let rect = prevRect.removeValue(forKey: id) else { return }
         pendingRestore[id] = rect
         guard !restoreScheduled else { return }
@@ -1468,20 +1572,17 @@ extension WindowManager: @preconcurrency TilingEnvironment {
                 target.width = maxWidth
             }
             lastApplied[id] = target
+            keeper.assigned(id, tile: target)
             if animator.target(of: id) == target { continue }
             if animator.target(of: id) == nil, let frame = Displays.onScreenFrame(of: id) ?? window.frame,
-               frame.approximatelyEquals(target, tolerance: 1) { continue }
+               frame.approximatelyEquals(target, tolerance: 1) || keeper.isInPlace(id, frame: frame, tile: target) { continue }
             lastSet[id] = Date()
             if let active = selectedTab[id], let hidden = hidingPlace(for: id) {
                 animator.animate(window, from: hidden, to: hidden, duration: 0) {}
                 followers[active, default: []].append((id, target))
                 continue
             }
-            move(window, to: target) { [weak self] in
-                guard let self else { return }
-                arrived(id, at: target)
-                placeFollowers(of: id)
-            }
+            place(window, in: target)
         }
         for (active, list) in followers {
             stackFollowers[active] = list
@@ -1490,15 +1591,13 @@ extension WindowManager: @preconcurrency TilingEnvironment {
         }
         if tileMode != nil { refreshTileOverlay() }
         scheduleHint()
-        scheduleVerify()
     }
 
     /// Records that Pop Mac moved a window to its tile, and checks the frame soon.
     private func arrived(_ id: WindowID, at target: Rect) {
         // The window's own move events trail the move.
         lastSet[id] = Date()
-        pendingVerify[id] = (target, false)
-        scheduleVerify()
+        scheduleCheck(id, after: keeper.settleTime(id, tile: target))
         scheduleHint()
     }
 
@@ -1536,57 +1635,6 @@ extension WindowManager: @preconcurrency TilingEnvironment {
             animator.cancel(window.id)
             window.setFrame(rect)
             done()
-        }
-    }
-
-    /// Checks moved windows again after a moment, and fixes the ones that missed.
-    ///
-    /// macOS clamps a window to its old display while it crosses to another one,
-    /// and some apps apply a new frame asynchronously, so a miss is retried once.
-    /// A window that is still larger after the retry refuses that size: its size
-    /// becomes its learned minimum, and its tree is tiled again around it.
-    private func scheduleVerify() {
-        guard !pendingVerify.isEmpty, !verifyScheduled else { return }
-        verifyScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            MainActor.assumeIsolated { self?.verify() }
-        }
-    }
-
-    private func verify() {
-        verifyScheduled = false
-        guard !isSwitchingSpaces else {
-            scheduleVerify()
-            return
-        }
-        let pending = pendingVerify
-        pendingVerify.removeAll()
-        var retile = Set<WindowID>()
-
-        for (id, entry) in pending {
-            let target = entry.target
-            // Skip windows that left the tree or got a new tile meanwhile.
-            guard let window = windows[id], maximized[id] == nil,
-                  autoTiler?.isAttached(id) == true, lastApplied[id] == target,
-                  let frame = window.frame
-            else { continue }
-
-            if frame.approximatelyEquals(target, tolerance: 2) {
-                forgetMinimum(id, accepted: frame)
-            } else if !entry.retried {
-                Log.debug("window \(id) missed its frame \(target), got \(frame); retrying")
-                lastSet[id] = Date()
-                window.setFrame(target)
-                pendingVerify[id] = (target, true)
-            } else if learnMinimum(id, target: target, frame: frame) {
-                retile.insert(id)
-            }
-        }
-
-        scheduleVerify()
-        scheduleHint()
-        for id in retile {
-            autoTiler?.reflow(id)
         }
     }
 

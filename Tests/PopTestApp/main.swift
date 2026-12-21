@@ -4,12 +4,17 @@ import AppKit
 //
 // It reads one command per line on stdin and answers with one line on stdout:
 //
-//     open <title>             opens a window and answers its window number
+//     open <title> [floating]  opens a window and answers its window number. A floating window
+//                              stays above the other windows, like a picture-in-picture window
 //     close <title>            closes a window
 //     focus <title>            makes the app active and the window key
 //     key                      answers the title of the key window, or "-"
+//     active                   answers "yes" if the app is the active app, or "no"
 //     move <title> x y w h     sets a frame, in top-left-origin coordinates
 //     size <title>             answers the size of the window's content: w h
+//     ratio <title> w h        makes the window keep the aspect ratio w:h of its content,
+//                              as the Android emulator does: a moment after each resize,
+//                              it shrinks to the largest such frame, and keeps its top-left corner
 //     area                     answers the work area of the main display: x y w h,
 //                              in top-left-origin coordinates
 //
@@ -18,6 +23,9 @@ import AppKit
 @MainActor
 final class TestApp {
     private var windows: [String: NSWindow] = [:]
+    /// The aspect ratios that windows keep, by title.
+    private var ratios: [String: NSSize] = [:]
+    private var refits: [String: Timer] = [:]
 
     private var screen: NSScreen { NSScreen.screens[0] }
 
@@ -37,7 +45,11 @@ final class TestApp {
             )
             window.isReleasedWhenClosed = false
             window.title = title
+            if words.count > 2, words[2] == "floating" { window.level = .floating }
             windows[title] = window
+            NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scheduleRefit(title) }
+            }
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return String(window.windowNumber)
@@ -52,10 +64,19 @@ final class TestApp {
             return "ok"
         case "key":
             return NSApp.keyWindow?.title ?? "-"
+        case "active":
+            return NSApp.isActive ? "yes" : "no"
         case "size":
             guard let window = windows[title] else { return "error: no window \(title)" }
             let content = window.contentRect(forFrameRect: window.frame)
             return "\(content.width) \(content.height)"
+        case "ratio":
+            guard windows[title] != nil else { return "error: no window \(title)" }
+            let numbers = words.dropFirst(2).compactMap(Double.init)
+            guard numbers.count == 2, numbers.allSatisfy({ $0 > 0 }) else { return "error: ratio needs w h" }
+            ratios[title] = NSSize(width: numbers[0], height: numbers[1])
+            scheduleRefit(title)
+            return "ok"
         case "area":
             // This app runs an event loop, so its screens are current, unlike the test process's.
             let area = screen.visibleFrame
@@ -71,6 +92,35 @@ final class TestApp {
         default:
             return "error: unknown command \(command)"
         }
+    }
+
+    /// Fits a window to its aspect ratio a moment after its last resize.
+    ///
+    /// The moment is longer than the half second in which Pop Mac takes a window's
+    /// events for echoes of its own move, so Pop Mac sees the window shrink by itself.
+    private func scheduleRefit(_ title: String) {
+        guard ratios[title] != nil else { return }
+        refits[title]?.invalidate()
+        refits[title] = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refit(title) }
+        }
+    }
+
+    private func refit(_ title: String) {
+        guard let window = windows[title], let ratio = ratios[title] else { return }
+        let frame = window.frame
+        let content = window.contentRect(forFrameRect: frame)
+        // The side that limits the fit stays, and only the other side is rounded,
+        // so a frame that has the ratio already stays, and refits cannot shrink it step by step.
+        var width = content.width, height = content.height
+        if content.width * ratio.height <= content.height * ratio.width {
+            height = (width * ratio.height / ratio.width).rounded()
+        } else {
+            width = (height * ratio.width / ratio.height).rounded()
+        }
+        guard abs(width - content.width) > 1 || abs(height - content.height) > 1 else { return }
+        let titleBar = frame.height - content.height
+        window.setFrame(NSRect(x: frame.minX, y: frame.maxY - height - titleBar, width: width, height: height + titleBar), display: true)
     }
 }
 
