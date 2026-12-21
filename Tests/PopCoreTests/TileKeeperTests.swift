@@ -140,6 +140,17 @@ struct TileKeeperTests {
         #expect(checks.check(wide, tile: tile) == .refuses)
     }
 
+    @Test func aWindowThatGetsAnEarlierTileBackStartsOver() {
+        let checks = Checks()
+        _ = checks.check(wide, tile: tile)
+        _ = checks.check(wide, tile: tile)
+        #expect(checks.keeper.isInPlace(7, frame: wide, tile: tile))
+        // The window fills another tile for a while, so no check runs there.
+        checks.keeper.assigned(7, tile: Rect(0, 0, 800, 600))
+        checks.keeper.assigned(7, tile: tile)
+        #expect(!checks.keeper.isInPlace(7, frame: wide, tile: tile))
+    }
+
     @Test func aWindowThatLeftTheTreeStartsOverInTheSameTile() {
         let checks = Checks()
         _ = checks.check(wide, tile: tile)

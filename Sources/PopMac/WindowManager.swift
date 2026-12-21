@@ -1653,6 +1653,7 @@ extension WindowManager: @preconcurrency TilingEnvironment {
                 target.width = maxWidth
             }
             lastApplied[id] = target
+            keeper.assigned(id, tile: target)
             if animator.target(of: id) == target { continue }
             if animator.target(of: id) == nil, let frame = Displays.onScreenFrame(of: id) ?? window.frame,
                frame.approximatelyEquals(target, tolerance: 1) || keeper.isInPlace(id, frame: frame, tile: target) { continue }

@@ -145,6 +145,13 @@ public struct TileKeeper {
         tile.inset(by: -tolerance).contains(frame)
     }
 
+    /// Forgets what the window did in an earlier tile, now that its tile is `tile`.
+    ///
+    /// A window can get an earlier tile back later. What it did there the last time says nothing by then.
+    public mutating func assigned(_ id: WindowID, tile: Rect) {
+        if let entry = entries[id], entry.tile != tile { entries.removeValue(forKey: id) }
+    }
+
     /// Forgets what the window did in its tile, after it left the tree.
     public mutating func leftTile(_ id: WindowID) {
         entries.removeValue(forKey: id)
