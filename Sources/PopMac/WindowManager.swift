@@ -123,6 +123,10 @@ final class WindowManager {
     private var offscreenStrikes: [WindowID: Int] = [:]
     /// How many checks in a row found each tilable window on screen but untiled.
     private var untiledStrikes: [WindowID: Int] = [:]
+    /// The Spaces whose windows were all asked for once.
+    private var scannedSpaces: Set<WorkspaceKey> = []
+    /// Windows that were turned down because they are no standard windows, and until when that holds.
+    private var notStandard: [WindowID: TimeInterval] = [:]
     /// For the end-to-end tests: the only app whose windows Pop Mac manages.
     private let onlyPID = ProcessInfo.processInfo.environment["POP_MAC_ONLY_PID"].flatMap { pid_t($0) }
 
@@ -356,12 +360,19 @@ final class WindowManager {
     /// Starts tracking a window, if it is a standard window.
     @discardableResult
     private func register(_ element: AXUIElement, _ observer: AppObserver) -> ManagedWindow? {
+        // A window that is tracked already is found without a call to its app. Safari takes
+        // up to half a second to say the number of one window.
+        if let known = windows.values.first(where: { $0.pid == observer.pid && CFEqual($0.element, element) }) { return known }
         guard let id = AX.windowID(element) else { return nil }
         if let existing = windows[id] { return existing }
 
         let window = ManagedWindow(id: id, element: element, app: observer.app, pid: observer.pid, appElement: observer.element)
         // Minimized windows report the dialog subrole until they are restored.
-        guard window.isStandard || (window.role == kAXWindowRole && window.isMinimized) else { return nil }
+        guard window.isStandard || (window.role == kAXWindowRole && window.isMinimized) else {
+            notStandard[id] = ProcessInfo.processInfo.systemUptime + 30
+            return nil
+        }
+        notStandard.removeValue(forKey: id)
 
         windows[id] = window
         AXUIElementSetMessagingTimeout(element, 1.0)
@@ -371,11 +382,30 @@ final class WindowManager {
     }
 
     /// Starts tracking every window that the apps list now: their windows on the Spaces in view.
-    private func registerAllWindows() {
-        for observer in observers.values {
+    ///
+    /// With `onlyUnknown`, only those apps are asked that show a window on screen which is not
+    /// tracked, and was not turned down in the last half minute. The window server knows that
+    /// without a call to any app, and most of the time there is no such app.
+    private func registerAllWindows(onlyUnknown: Bool = false) {
+        var asked: Set<pid_t>?
+        var unknown: [Displays.OnScreenWindow] = []
+        let now = ProcessInfo.processInfo.systemUptime
+        if onlyUnknown {
+            notStandard = notStandard.filter { $0.value > now }
+            unknown = Displays.onScreenWindows().filter {
+                windows[$0.id] == nil && notStandard[$0.id] == nil && observers[$0.pid] != nil
+            }
+            asked = Set(unknown.map(\.pid))
+        }
+        for observer in observers.values where asked?.contains(observer.pid) ?? true {
             for element in observer.windows() {
                 register(element, observer)
             }
+        }
+        // Many apps keep windows on screen that they do not list, as clear overlays. Their apps
+        // were asked now, and are not asked again for these.
+        for window in unknown where windows[window.id] == nil {
+            notStandard[window.id] = now + 30
         }
     }
 
@@ -1035,7 +1065,11 @@ final class WindowManager {
 
         // A tiled window that is not at its tile goes there, also when its change sent no event.
         // The window server's frames need no call to the apps. The check asks the app.
-        if slowTurn { runSecondLooks() }
+        if slowTurn {
+            runSecondLooks()
+            // A window that sent no event when it opened is found here.
+            registerAllWindows(onlyUnknown: true)
+        }
         // It runs on the slow turns only: while Mission Control shows the windows elsewhere, every
         // window would have its app asked on every turn.
         for window in onScreen where slowTurn && autoTiler.isAttached(window.id) && stackDrag == nil {
@@ -1093,7 +1127,11 @@ final class WindowManager {
             return
         }
         displays = Displays.all()
-        registerAllWindows()
+        // The windows of a Space are not known before the first visit, the minimized ones included.
+        // After that, only the apps with a new window on screen are asked.
+        let keys = Set(displays.map { currentKey(of: $0) })
+        registerAllWindows(onlyUnknown: keys.isSubset(of: scannedSpaces))
+        scannedSpaces.formUnion(keys)
 
         if let autoTiler {
             restoreSavedTrees()
