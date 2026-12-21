@@ -120,6 +120,88 @@ struct TilingE2ETests {
         try await session.expectFrames([a: area.half(.up), b: area.half(.down)], timeout: .seconds(12))
     }
 
+    /// A window that cannot be as narrow as its tile gets the width it needs, and its neighbor the rest.
+    @Test func aWindowWithAMinimumSizeGetsATileThatFits() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        try await session.expectFrames([a: area])
+        let width = (area.width * 0.625).rounded()
+        try session.app.setMinimumSize(of: a, width: width, height: 300)
+        let b = try session.app.open("B")
+        try await session.expectFrames([
+            a: Rect(area.x, area.y, width, area.height),
+            b: Rect(area.x + width, area.y, area.width - width, area.height),
+        ], timeout: .seconds(8))
+    }
+
+    @Test func aMinimizedWindowGetsItsTileBack() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+
+        try session.app.minimize(a)
+        try await session.expectFrames([b: area])
+        try session.app.restore(a)
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+    }
+
+    /// The fork of B and C goes when B leaves it. B still returns above C.
+    @Test func aMinimizedWindowOfThreeGetsItsTileBack() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        let c = try session.app.open("C")
+        let right = area.half(.right)
+        try await session.expectFrames([a: area.half(.left), b: right.half(.up), c: right.half(.down)])
+
+        try session.app.minimize(b)
+        try await session.expectFrames([a: area.half(.left), c: right])
+        try session.app.restore(b)
+        try await session.expectFrames([a: area.half(.left), b: right.half(.up), c: right.half(.down)])
+    }
+
+    @Test func aHiddenAppGetsItsTilesBack() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+
+        try session.app.hide()
+        try await Task.sleep(for: .seconds(2))
+        try session.app.unhide()
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+    }
+
+    @Test func closingTheMiddleWindowOfThreeLeavesNoHole() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        let c = try session.app.open("C")
+        let right = area.half(.right)
+        try await session.expectFrames([a: area.half(.left), b: right.half(.up), c: right.half(.down)])
+
+        try session.app.close(b)
+        try await session.expectFrames([a: area.half(.left), c: right])
+    }
+
     @Test func aWindowAboveTheOthersFloats() async throws {
         let session = try Session()
         defer { session.close() }

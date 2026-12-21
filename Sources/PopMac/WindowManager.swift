@@ -88,6 +88,10 @@ final class WindowManager {
     var isSwitchingSpaces: Bool { spaceSwitches.isSwitching(at: ProcessInfo.processInfo.systemUptime) }
     /// True while the left mouse button is down.
     private var isMouseDown: Bool { NSEvent.pressedMouseButtons & 1 != 0 }
+    /// The tree that each minimized or hidden window left, as it was then.
+    private var minimizedTrees: [WindowID: SavedTree] = [:]
+    /// The trees that each hidden app's windows left when it was hidden, and those windows.
+    private var hiddenTrees: [pid_t: (trees: [SavedTree], windows: Set<WindowID>)] = [:]
     /// What a second look at a window checks.
     private enum SecondLook {
         /// The window kept a frame of its own instead of this tile, and may never have taken the tile.
@@ -340,6 +344,7 @@ final class WindowManager {
             onDestroy(window.id)
         }
         observers.removeValue(forKey: pid)
+        hiddenTrees.removeValue(forKey: pid)
     }
 
     // MARK: - Windows
@@ -466,6 +471,14 @@ final class WindowManager {
             }
 
         case .appHidden:
+            // The trees are saved whole. Each window alone loses its place when the forks around it empty.
+            if let autoTiler {
+                let leaving = Set(windows.values.filter { $0.pid == pid && autoTiler.isAttached($0.id) }.map(\.id))
+                if !leaving.isEmpty {
+                    let trees = autoTiler.forest.snapshot().trees.filter { !leaving.isDisjoint(with: $0.windows) }
+                    hiddenTrees[pid] = (trees, leaving)
+                }
+            }
             for window in windows.values where window.pid == pid {
                 window.expireAnswers()
                 onMinimize(window.id, minimized: true)
@@ -474,17 +487,41 @@ final class WindowManager {
         case .appShown:
             // The windows return to their tiles at once. An app that still counts as hidden
             // gets a second look.
-            for delay in [0, 0.1] {
+            for (delay, last) in [(0.0, false), (0.1, true)] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                    MainActor.assumeIsolated {
-                        guard let self else { return }
-                        for window in self.windows.values where window.pid == pid {
-                            window.expireAnswers()
-                            self.onMinimize(window.id, minimized: false)
-                        }
-                    }
+                    MainActor.assumeIsolated { self?.onAppShown(pid, last: last) }
                 }
             }
+        }
+    }
+
+    /// Returns the windows of an app that is shown again to their tiles. `last` is false for the first look.
+    private func onAppShown(_ pid: pid_t, last: Bool) {
+        for window in windows.values where window.pid == pid {
+            window.expireAnswers()
+        }
+        if let autoTiler, let hidden = hiddenTrees[pid] {
+            let back = hidden.windows.filter { windows[$0] != nil && minimizedAttachments[$0] != nil }
+            func returns(_ id: WindowID) -> Bool {
+                back.contains(id) && !floating.contains(id) && isTilable(id)
+            }
+            // On the first look some windows may still count as hidden. The trees wait for all of them.
+            guard last || back.allSatisfy(returns) else { return }
+            hiddenTrees.removeValue(forKey: pid)
+            for tree in hidden.trees {
+                let returning = hidden.windows.intersection(tree.windows)
+                guard autoTiler.rebuild(tree, returning: returning, keep: { returns($0) && self.actualKey(of: $0) == tree.key })
+                else { continue }
+                Log.debug("put the tree of \(tree.key) back as it was before app \(pid) was hidden")
+                for id in returning where autoTiler.isAttached(id) {
+                    minimizedAttachments.removeValue(forKey: id)
+                    minimizedTrees.removeValue(forKey: id)
+                }
+            }
+        }
+        // A window whose tree changed meanwhile returns by itself.
+        for window in windows.values where window.pid == pid {
+            onMinimize(window.id, minimized: false)
         }
     }
 
@@ -829,6 +866,7 @@ final class WindowManager {
         maximized.removeValue(forKey: id)
         prevRect.removeValue(forKey: id)
         minimizedAttachments.removeValue(forKey: id)
+        minimizedTrees.removeValue(forKey: id)
     }
 
     func onFocused(_ window: ManagedWindow) {
@@ -883,14 +921,22 @@ final class WindowManager {
         if minimized {
             if let attachment = autoTiler.attachment(of: id) {
                 minimizedAttachments[id] = attachment
+                // The fork of the window goes when the window leaves it, unless it is the top one.
+                // The whole tree is kept too, to put the window back from.
+                minimizedTrees[id] = autoTiler.forest.snapshot().trees.first { $0.windows.contains(id) }
                 autoTiler.detachWindow(id)
             }
         } else if !floating.contains(id), !autoTiler.isAttached(id), isTilable(id) {
             // Return to the old place, unless the window came back on another Space.
+            let tree = minimizedTrees.removeValue(forKey: id)
             if let attachment = minimizedAttachments.removeValue(forKey: id),
                autoTiler.workspace(of: attachment) == actualKey(of: id),
                autoTiler.restore(id, to: attachment)
             {
+                return
+            }
+            if let tree, tree.key == actualKey(of: id), autoTiler.rebuild(tree, returning: [id], keep: { _ in true }) {
+                Log.debug("put the tree of \(tree.key) back as it was before window \(id) left it")
                 return
             }
             autoTiler.autoTile(id)

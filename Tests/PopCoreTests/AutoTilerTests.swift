@@ -616,3 +616,72 @@ struct SplitPositionTests {
         #expect(env.rects[3] == Rect(0, 354, 1600, 146))
     }
 }
+
+/// Windows that left a tree together, as those of an app that was hidden, return to their places.
+struct RebuildTests {
+    let env = FakeEnv()
+    let tiler: AutoTiler
+
+    init() {
+        tiler = AutoTiler(env: env, gapInner: 0)
+    }
+
+    private func tree() -> SavedTree {
+        tiler.forest.snapshot().trees[0]
+    }
+
+    @Test func bothWindowsOfATreeReturnToTheirSides() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        let saved = tree()
+        // The last window to leave takes the tree with it, so neither has a place of its own left.
+        tiler.detachWindow(1)
+        tiler.detachWindow(2)
+        #expect(tiler.rebuild(saved, returning: [1, 2]) { _ in true })
+        #expect(env.rects[1] == Rect(0, 0, 800, 1000))
+        #expect(env.rects[2] == Rect(800, 0, 800, 1000))
+    }
+
+    @Test func windowsOfANestedForkReturnBesideTheWindowThatStayed() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        env.open(tiler, 3)
+        let saved = tree()
+        var attached: [WindowID] = []
+        tiler.forest.onAttach = { attached.append($0) }
+        tiler.detachWindow(2)
+        tiler.detachWindow(3)
+        #expect(env.rects[1] == Rect(0, 0, 1600, 1000))
+        #expect(tiler.rebuild(saved, returning: [2, 3]) { _ in true })
+        #expect(env.rects[1] == Rect(0, 0, 800, 1000))
+        #expect(env.rects[2] == Rect(800, 0, 800, 500))
+        #expect(env.rects[3] == Rect(800, 500, 800, 500))
+        // The window that stayed never left the tree, as far as anyone is told.
+        #expect(attached.sorted() == [2, 3])
+    }
+
+    @Test func aWindowThatDoesNotReturnLeavesItsPlaceToTheOthers() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        env.open(tiler, 3)
+        let saved = tree()
+        tiler.detachWindow(2)
+        tiler.detachWindow(3)
+        #expect(tiler.rebuild(saved, returning: [2, 3]) { $0 != 2 })
+        #expect(env.rects[1] == Rect(0, 0, 800, 1000))
+        #expect(env.rects[3] == Rect(800, 0, 800, 1000))
+        #expect(!tiler.isAttached(2))
+    }
+
+    @Test func aTreeThatChangedMeanwhileIsLeftAlone() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        let saved = tree()
+        tiler.detachWindow(2)
+        env.open(tiler, 3)
+        #expect(!tiler.rebuild(saved, returning: [2]) { _ in true })
+        #expect(env.rects[1] == Rect(0, 0, 800, 1000))
+        #expect(env.rects[3] == Rect(800, 0, 800, 1000))
+        #expect(!tiler.isAttached(2))
+    }
+}

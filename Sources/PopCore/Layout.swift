@@ -86,6 +86,18 @@ public struct SavedTree: Codable, Equatable {
     public var root: SavedFork
 
     public var key: WorkspaceKey { WorkspaceKey(monitor: monitor, space: space) }
+
+    /// Every window of the tree.
+    public var windows: [WindowID] {
+        func windows(_ node: SavedNode) -> [WindowID] {
+            switch node {
+            case let .window(window): [window]
+            case let .stack(windows, _): windows
+            case let .fork(fork): windows(fork.left) + (fork.right.map(windows) ?? [])
+            }
+        }
+        return windows(.fork(root))
+    }
 }
 
 public struct SavedFork: Codable, Equatable {
@@ -118,6 +130,17 @@ extension Forest {
         }
         let trees = toplevels.map { key, fork in SavedTree(monitor: key.monitor, space: key.space, root: save(fork)) }
         return SavedLayout(trees: trees.sorted { ($0.monitor, $0.space) < ($1.monitor, $1.space) })
+    }
+
+    /// Forgets a tree, without a word to anyone that its windows left it.
+    func removeTree(_ top: Fork) {
+        for window in windows(in: top) { takeAttached(window) }
+        var pending = [top]
+        while let fork = pending.popLast() {
+            if case let .fork(child) = fork.left { pending.append(child) }
+            if let right = fork.right, case let .fork(child) = right { pending.append(child) }
+            deleteFork(fork)
+        }
     }
 
     /// Rebuilds a saved tree in `area`, with only the windows that `keep` accepts.
