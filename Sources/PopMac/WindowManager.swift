@@ -482,8 +482,9 @@ final class WindowManager {
         window.expireAnswers()
         levels.removeValue(forKey: window.id)
         if !first, autoTiler?.isAttached(window.id) == true, !isTilable(window.id) {
+            // It goes back to its frame from before it got the tile.
             Log.debug("window \(window.id) cannot tile after all; untiling it")
-            detachQuietly(window.id)
+            autoTiler?.detachWindow(window.id)
             return
         }
         autoTileIfNeeded(window.id)
@@ -1063,6 +1064,8 @@ final class WindowManager {
         tabs.removeAll()
         savedTrees.removeAll()
         minimizedAttachments.removeAll()
+        // These places are in the trees of the tiler that is gone.
+        closedTiles.removeAll()
 
         if settings.tileByDefault {
             settings.tileByDefault = false
@@ -1183,14 +1186,17 @@ final class WindowManager {
     // MARK: - Focus
 
     /// The frames come from the window server, so a focus move never waits for an app.
+    /// While a Space switch slides, those frames slide with it, and the apps are asked.
     func selectWindow(_ direction: Direction, from id: WindowID) -> WindowID? {
         let onScreen = Displays.onScreenWindows()
-        guard let rect = onScreen.first(where: { $0.id == id })?.frame ?? windows[id]?.frame else { return nil }
+        let sliding = isSwitchingSpaces
+        guard let rect = currentFrame(of: id) else { return nil }
         let candidates = onScreen.compactMap { window -> WindowCandidate? in
-            guard window.id != id, windows[window.id] != nil else { return nil }
+            guard window.id != id, let known = windows[window.id] else { return nil }
             // Only the selected tab of a stack can take focus this way.
             if let stack = autoTiler?.findStack(window.id)?.stack, stack.active != window.id { return nil }
-            return WindowCandidate(id: window.id, rect: window.frame)
+            guard let frame = sliding ? known.frame : window.frame else { return nil }
+            return WindowCandidate(id: window.id, rect: frame)
         }
         return FocusSelector.select(direction, from: rect, among: candidates)
     }
