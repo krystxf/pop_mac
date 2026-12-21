@@ -100,7 +100,10 @@ public struct SavedTree: Codable, Equatable {
     }
 
     /// True if both trees hold the same windows in the same places: the same forks, orientations
-    /// and stacks, and the same splits within a hundredth. The selected tab of a stack does not count.
+    /// and stacks, and the same splits. The selected tab of a stack does not count.
+    ///
+    /// Splits may differ by the rounding to whole points, and no more: a split that the user
+    /// moved by a little is a change too.
     public static func sameLayout(_ a: SavedTree?, _ b: SavedTree?) -> Bool {
         func same(_ a: SavedNode, _ b: SavedNode) -> Bool {
             switch (a, b) {
@@ -114,7 +117,7 @@ public struct SavedTree: Codable, Equatable {
             guard a.orientation == b.orientation, same(a.left, b.left) else { return false }
             switch (a.right, b.right) {
             case (nil, nil): return true
-            case let (right?, other?): return abs(a.ratio - b.ratio) <= 0.01 && same(right, other)
+            case let (right?, other?): return abs(a.ratio - b.ratio) <= 0.002 && same(right, other)
             default: return false
             }
         }
@@ -207,12 +210,13 @@ extension Forest {
             case let .stack(windows, active):
                 let kept = windows.filter(usable)
                 guard let first = kept.first else { return nil }
-                guard kept.count > 1 else { return .window(first) }
+                // A stack that is there already stays a stack, also with one window left.
                 if let stack = reuse(kept) {
                     stack.entities = kept
                     if !kept.contains(stack.active) { stack.active = kept.contains(active) ? active : first }
                     return .stack(stack)
                 }
+                guard kept.count > 1 else { return .window(first) }
                 let stack = createStack(window: first)
                 stack.entities = kept
                 stack.active = kept.contains(active) ? active : first

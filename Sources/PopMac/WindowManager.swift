@@ -788,6 +788,12 @@ final class WindowManager {
         nonisolated(unsafe) let element = window.element
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let before = AX.size(element) else { return }
+            // The answer may have taken a while. A window that left its tile meanwhile, as one
+            // that the user floated, is not resized.
+            let wanted = DispatchQueue.main.sync {
+                MainActor.assumeIsolated { self?.wantsProbe(id, minimum: minimum) ?? false }
+            }
+            guard wanted else { return }
             // Only the sides with a learned minimum are asked for.
             let width = minimum.width > 0 ? refused.width : Double(before.width)
             let height = minimum.height > 0 ? refused.height : Double(before.height)
@@ -800,8 +806,14 @@ final class WindowManager {
         }
     }
 
+    /// True if the window is still in the tile that its learned minimum is for, and at rest there.
+    private func wantsProbe(_ id: WindowID, minimum: Size) -> Bool {
+        autoTiler?.isAttached(id) == true && minimumSizes[id] == minimum && animator.target(of: id) == nil
+            && !isMouseDown && maximized[id] == nil
+    }
+
     private func minimumProbed(_ id: WindowID, minimum: Size, refused: Size, taken: Size) {
-        guard var size = minimumSizes[id], size == minimum else { return }
+        guard autoTiler?.isAttached(id) == true, var size = minimumSizes[id], size == minimum else { return }
         // A side that got shorter than the minimum is not a minimum. What the window took instead is,
         // unless that is the size it was asked for.
         if size.width > 0, taken.width < size.width - 2 { size.width = taken.width > refused.width + 2 ? taken.width : 0 }
@@ -1863,7 +1875,7 @@ extension WindowManager: @preconcurrency TilingEnvironment {
             }
             if lastApplied[id] != target {
                 beforeTile[id] = Displays.onScreenFrame(of: id).map { frame in
-                    let kept = lastApplied[id].map { keeper.isInPlace(id, frame: frame, tile: $0) } ?? false
+                    let kept = lastApplied[id].map { keeper.keepsOwnSize(id, frame: frame, tile: $0) } ?? false
                     return (target, frame, kept)
                 }
             }
