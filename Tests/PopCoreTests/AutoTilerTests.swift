@@ -630,14 +630,19 @@ struct RebuildTests {
         tiler.forest.snapshot().trees[0]
     }
 
+    /// Detaches windows, and returns the tree from before with the tree from after.
+    private func leave(_ windows: WindowID...) -> LeftTree {
+        let before = tree()
+        for window in windows { tiler.detachWindow(window) }
+        return LeftTree(before: before, after: tiler.snapshot(of: env.key))
+    }
+
     @Test func bothWindowsOfATreeReturnToTheirSides() {
         env.open(tiler, 1)
         env.open(tiler, 2)
-        let saved = tree()
         // The last window to leave takes the tree with it, so neither has a place of its own left.
-        tiler.detachWindow(1)
-        tiler.detachWindow(2)
-        #expect(tiler.rebuild(saved, returning: [1, 2]) { _ in true })
+        let left = leave(1, 2)
+        #expect(tiler.rebuild(left, returning: [1, 2]) { _ in true })
         #expect(env.rects[1] == Rect(0, 0, 800, 1000))
         #expect(env.rects[2] == Rect(800, 0, 800, 1000))
     }
@@ -646,13 +651,11 @@ struct RebuildTests {
         env.open(tiler, 1)
         env.open(tiler, 2)
         env.open(tiler, 3)
-        let saved = tree()
         var attached: [WindowID] = []
         tiler.forest.onAttach = { attached.append($0) }
-        tiler.detachWindow(2)
-        tiler.detachWindow(3)
+        let left = leave(2, 3)
         #expect(env.rects[1] == Rect(0, 0, 1600, 1000))
-        #expect(tiler.rebuild(saved, returning: [2, 3]) { _ in true })
+        #expect(tiler.rebuild(left, returning: [2, 3]) { _ in true })
         #expect(env.rects[1] == Rect(0, 0, 800, 1000))
         #expect(env.rects[2] == Rect(800, 0, 800, 500))
         #expect(env.rects[3] == Rect(800, 500, 800, 500))
@@ -664,24 +667,68 @@ struct RebuildTests {
         env.open(tiler, 1)
         env.open(tiler, 2)
         env.open(tiler, 3)
-        let saved = tree()
-        tiler.detachWindow(2)
-        tiler.detachWindow(3)
-        #expect(tiler.rebuild(saved, returning: [2, 3]) { $0 != 2 })
+        let left = leave(2, 3)
+        #expect(tiler.rebuild(left, returning: [2, 3]) { $0 != 2 })
         #expect(env.rects[1] == Rect(0, 0, 800, 1000))
         #expect(env.rects[3] == Rect(800, 0, 800, 1000))
         #expect(!tiler.isAttached(2))
     }
 
-    @Test func aTreeThatChangedMeanwhileIsLeftAlone() {
+    @Test func aTreeThatGotAnotherWindowMeanwhileIsLeftAlone() {
         env.open(tiler, 1)
         env.open(tiler, 2)
-        let saved = tree()
-        tiler.detachWindow(2)
+        let left = leave(2)
         env.open(tiler, 3)
-        #expect(!tiler.rebuild(saved, returning: [2]) { _ in true })
+        #expect(!tiler.rebuild(left, returning: [2]) { _ in true })
         #expect(env.rects[1] == Rect(0, 0, 800, 1000))
         #expect(env.rects[3] == Rect(800, 0, 800, 1000))
         #expect(!tiler.isAttached(2))
+    }
+
+    /// The user's changes to the windows that stayed are not undone.
+    @Test func aTreeThatTheUserChangedMeanwhileIsLeftAlone() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        env.open(tiler, 3)
+        let left = leave(3)
+        let fork = tiler.forest.attached[1]!
+        fork.swapBranches()
+        tiler.retile(fork)
+        #expect(env.rects[2] == Rect(0, 0, 800, 1000))
+        #expect(!tiler.rebuild(left, returning: [3]) { _ in true })
+        #expect(env.rects[2] == Rect(0, 0, 800, 1000))
+        #expect(env.rects[1] == Rect(800, 0, 800, 1000))
+    }
+
+    @Test func aTreeWithAMovedSplitIsLeftAlone() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        env.open(tiler, 3)
+        let left = leave(3)
+        let fork = tiler.forest.attached[1]!
+        _ = fork.setRatio(1000)
+        tiler.retile(fork)
+        #expect(!tiler.rebuild(left, returning: [3]) { _ in true })
+        #expect(env.rects[1] == Rect(0, 0, 1000, 1000))
+    }
+
+    /// The tab bar follows the stack, so the stack must stay the same one, with its selected tab.
+    @Test func aStackOfWindowsThatStayedStaysTheSameStack() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        env.open(tiler, 3)
+        tiler.forest.attached[1]!.left = .stack(tiler.forest.createStack(window: 1))
+        tiler.retile(tiler.forest.attached[1]!)
+        let stack = tiler.forest.attached[1]!.stack(holding: 1)!
+        tiler.forest.attachStack(stack, fork: tiler.forest.attached[1]!, window: 4, atEnd: true)
+        env.rects[4] = Rect(0, 0, 10, 10)
+        env.keys[4] = env.key
+        let left = leave(3)
+        stack.active = 4
+        #expect(tiler.rebuild(left, returning: [3]) { _ in true })
+        #expect(tiler.forest.attached[1]!.stack(holding: 1) === stack)
+        #expect(stack.entities == [1, 4])
+        #expect(stack.active == 4)
+        #expect(tiler.isAttached(3))
     }
 }

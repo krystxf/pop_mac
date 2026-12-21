@@ -923,8 +923,12 @@ public final class AutoTiler {
     /// Returns false if nothing was rebuilt.
     @discardableResult
     public func restore(_ tree: SavedTree, keep: (WindowID) -> Bool) -> Bool {
+        restore(tree, keep: keep, reuse: { _ in nil })
+    }
+
+    private func restore(_ tree: SavedTree, keep: (WindowID) -> Bool, reuse: ([WindowID]) -> StackNode?) -> Bool {
         guard let work = env.workArea(tree.monitor),
-              let root = forest.rebuild(tree, area: work.inset(by: env.gapOuter), keep: keep)
+              let root = forest.rebuild(tree, area: work.inset(by: env.gapOuter), keep: keep, reuse: reuse)
         else { return false }
         if env.smartGaps, root.right == nil {
             root.area = work
@@ -938,21 +942,34 @@ public final class AutoTiler {
     ///
     /// Windows that leave one by one each remember a place. But a fork goes when it empties, so most
     /// of those places are gone when the windows return, as those of an app that was hidden. The
-    /// saved tree still has them. The windows that stayed stay attached all along.
-    /// Returns false, and changes nothing, if other windows joined or left the tree since.
-    public func rebuild(_ tree: SavedTree, returning: Set<WindowID>, keep: (WindowID) -> Bool) -> Bool {
+    /// saved tree still has them. The windows that stayed stay attached all along, and their stacks
+    /// stay the same stacks.
+    ///
+    /// Returns false, and changes nothing, if the tree is not as the windows left it: another
+    /// window joined or left, or the user moved, resized or stacked the windows that stayed.
+    /// Putting the old tree back would undo that.
+    public func rebuild(_ left: LeftTree, returning: Set<WindowID>, keep: (WindowID) -> Bool) -> Bool {
+        let tree = left.before
         let top = forest.findToplevel(tree.key)
-        let stayed = Set(top.map { forest.windows(in: $0) } ?? [])
-        guard stayed == Set(tree.windows).subtracting(returning),
+        guard SavedTree.sameLayout(snapshot(of: tree.key), left.after),
               returning.allSatisfy({ forest.attached[$0] == nil }),
               returning.contains(where: keep), env.workArea(tree.monitor) != nil
         else { return false }
 
+        let stayed = Set(top.map { forest.windows(in: $0) } ?? [])
+        let stacks = top.map { forest.iter($0).compactMap(\.stack) } ?? []
         let onAttach = forest.onAttach
         forest.onAttach = { if !stayed.contains($0) { onAttach?($0) } }
         defer { forest.onAttach = onAttach }
         if let top { forest.removeTree(top) }
-        return restore(tree) { stayed.contains($0) || keep($0) }
+        return restore(tree, keep: { stayed.contains($0) || keep($0) }, reuse: { kept in
+            stacks.first { !Set($0.entities).isDisjoint(with: kept) }
+        })
+    }
+
+    /// The tree of a workspace as it is now, in a form that can be compared and put back.
+    public func snapshot(of key: WorkspaceKey) -> SavedTree? {
+        forest.snapshot().trees.first { $0.key == key }
     }
 
     // MARK: - Minimize

@@ -90,9 +90,9 @@ final class WindowManager {
     private var isMouseDown: Bool { NSEvent.pressedMouseButtons & 1 != 0 }
     /// The tree that each window left without closing, as it was then: a window that was
     /// minimized, hidden, made full screen, or moved to another Space.
-    private var leftTrees: [WindowID: SavedTree] = [:]
+    private var leftTrees: [WindowID: LeftTree] = [:]
     /// The trees that each hidden app's windows left when it was hidden, and those windows.
-    private var hiddenTrees: [pid_t: (trees: [SavedTree], windows: Set<WindowID>)] = [:]
+    private var hiddenTrees: [pid_t: (trees: [LeftTree], windows: Set<WindowID>)] = [:]
     /// What a second look at a window checks.
     private enum SecondLook {
         /// The window kept a frame of its own instead of this tile, and may never have taken the tile.
@@ -112,7 +112,8 @@ final class WindowManager {
     private var lookedAgain: [WindowID: (tile: Rect, count: Int)] = [:]
     private var probedMinimums: [WindowID: Size] = [:]
     /// The frame that each window had when it got its current tile.
-    private var beforeTile: [WindowID: (tile: Rect, frame: Rect)] = [:]
+    /// `kept` is true if that frame was one of its own, which it kept in its tile before.
+    private var beforeTile: [WindowID: (tile: Rect, frame: Rect, kept: Bool)] = [:]
     /// Whether each window is on the level of normal windows, and when the window server said so.
     private var levels: [WindowID: (normal: Bool, time: TimeInterval)] = [:]
     private var departureTimer: Timer?
@@ -475,16 +476,14 @@ final class WindowManager {
 
         case .appHidden:
             // The trees are saved whole. Each window alone loses its place when the forks around it empty.
-            if let autoTiler {
-                let leaving = Set(windows.values.filter { $0.pid == pid && autoTiler.isAttached($0.id) }.map(\.id))
-                if !leaving.isEmpty {
-                    let trees = autoTiler.forest.snapshot().trees.filter { !leaving.isDisjoint(with: $0.windows) }
-                    hiddenTrees[pid] = (trees, leaving)
-                }
-            }
+            let leaving = Set(windows.values.filter { $0.pid == pid && autoTiler?.isAttached($0.id) == true }.map(\.id))
+            let before = autoTiler?.forest.snapshot().trees.filter { !leaving.isDisjoint(with: $0.windows) } ?? []
             for window in windows.values where window.pid == pid {
                 window.expireAnswers()
                 onMinimize(window.id, minimized: true)
+            }
+            if let autoTiler, !before.isEmpty {
+                hiddenTrees[pid] = (before.map { LeftTree(before: $0, after: autoTiler.snapshot(of: $0.key)) }, leaving)
             }
 
         case .appShown:
@@ -511,11 +510,12 @@ final class WindowManager {
             // On the first look some windows may still count as hidden. The trees wait for all of them.
             guard last || back.allSatisfy(returns) else { return }
             hiddenTrees.removeValue(forKey: pid)
-            for tree in hidden.trees {
-                let returning = hidden.windows.intersection(tree.windows)
-                guard autoTiler.rebuild(tree, returning: returning, keep: { returns($0) && self.actualKey(of: $0) == tree.key })
+            for left in hidden.trees {
+                let key = left.before.key
+                let returning = hidden.windows.intersection(left.before.windows)
+                guard autoTiler.rebuild(left, returning: returning, keep: { returns($0) && self.actualKey(of: $0) == key })
                 else { continue }
-                Log.debug("put the tree of \(tree.key) back as it was before app \(pid) was hidden")
+                Log.debug("put the tree of \(key) back as it was before app \(pid) was hidden")
                 for id in returning where autoTiler.isAttached(id) {
                     minimizedAttachments.removeValue(forKey: id)
                     leftTrees.removeValue(forKey: id)
@@ -738,8 +738,9 @@ final class WindowManager {
     private func scheduleSecondLook(_ id: WindowID, tile: Rect) {
         // A window that moved since it got the tile was not too busy: its app answered with this
         // frame, as a terminal does, whose size is a whole number of characters.
+        // Neither was a window that kept this frame in its tile before: that size is its own.
         if let before = beforeTile[id], before.tile == tile, let now = Displays.onScreenFrame(of: id),
-           !now.approximatelyEquals(before.frame, tolerance: 2) { return }
+           before.kept || !now.approximatelyEquals(before.frame, tolerance: 2) { return }
         let count = lookedAgain[id].flatMap { $0.tile == tile ? $0.count : nil } ?? 0
         guard count < 2 else { return }
         secondLooks[id] = (ProcessInfo.processInfo.systemUptime + (count == 0 ? 2 : 8), .ownSize(tile: tile))
@@ -748,12 +749,14 @@ final class WindowManager {
     /// Asks the apps of windows that kept a wrong size once more, now that they had time.
     private func runSecondLooks() {
         let now = ProcessInfo.processInfo.systemUptime
+        // A window that the mouse holds or just dropped is not in its tile on purpose. The looks wait.
+        guard stackDrag == nil, mouse?.isBusy(generation: spaceSwitches.generation) != true, now - lastHeld >= 0.3 else { return }
         for (id, entry) in secondLooks where entry.due <= now {
             // A window that still moves or waits for a check gets its look on a later turn.
             guard animator.target(of: id) == nil, pendingChecks[id] == nil else { continue }
             secondLooks.removeValue(forKey: id)
             guard let window = windows[id], autoTiler?.isAttached(id) == true, maximized[id] == nil,
-                  Displays.onScreenFrame(of: id) != nil
+                  Displays.onScreenFrame(of: id) != nil, !window.isFullscreen
             else { continue }
             switch entry.look {
             case let .ownSize(tile):
@@ -763,7 +766,12 @@ final class WindowManager {
                 keeper.leftTile(id)
                 place(window, in: tile)
             case let .minimum(refused):
-                guard let minimum = minimumSizes[id] else { continue }
+                // Only a window whose tile is as small as its minimum is asked. In a larger tile
+                // it would shrink to its real minimum, and no longer fill the tile.
+                guard let minimum = minimumSizes[id], let tile = lastApplied[id],
+                      minimum.width == 0 || tile.width <= minimum.width + 2,
+                      minimum.height == 0 || tile.height <= minimum.height + 2
+                else { continue }
                 probedMinimums[id] = minimum
                 probeMinimum(window, minimum: minimum, refused: refused)
             }
@@ -798,7 +806,11 @@ final class WindowManager {
         // unless that is the size it was asked for.
         if size.width > 0, taken.width < size.width - 2 { size.width = taken.width > refused.width + 2 ? taken.width : 0 }
         if size.height > 0, taken.height < size.height - 2 { size.height = taken.height > refused.height + 2 ? taken.height : 0 }
-        guard size != minimum else { return }
+        guard size != minimum else {
+            // The window may have changed size for the question. It goes back to its tile.
+            scheduleCheck(id, after: 0)
+            return
+        }
         Log.debug("window \(id) takes \(taken.width) x \(taken.height) after all; its app was only slow")
         minimumSizes[id] = size.width > 0 || size.height > 0 ? size : nil
         keeper.leftTile(id)
@@ -933,8 +945,9 @@ final class WindowManager {
                 minimizedAttachments[id] = attachment
                 // The fork of the window goes when the window leaves it, unless it is the top one.
                 // The whole tree is kept too, to put the window back from.
-                leftTrees[id] = autoTiler.forest.snapshot().trees.first { $0.windows.contains(id) }
+                let before = autoTiler.forest.snapshot().trees.first { $0.windows.contains(id) }
                 autoTiler.detachWindow(id)
+                leftTrees[id] = before.map { LeftTree(before: $0, after: autoTiler.snapshot(of: $0.key)) }
             }
         } else if !floating.contains(id), !autoTiler.isAttached(id), isTilable(id) {
             // Return to the old place, unless the window came back on another Space.
@@ -1234,6 +1247,8 @@ final class WindowManager {
 
     private func onTileAttach(_ id: WindowID) {
         Log.debug("window \(id) joins the tree")
+        // The tree that the window left before says nothing once it is in a tree again.
+        leftTrees.removeValue(forKey: id)
         maximized.removeValue(forKey: id)
         if let rect = pendingRestore.removeValue(forKey: id) {
             prevRect[id] = rect
@@ -1277,10 +1292,10 @@ final class WindowManager {
     ///
     /// False if the window left no tree, came back on another Space, or the tree changed meanwhile.
     private func returnsToItsTree(_ id: WindowID) -> Bool {
-        guard let autoTiler, let tree = leftTrees.removeValue(forKey: id), tree.key == actualKey(of: id),
-              autoTiler.rebuild(tree, returning: [id], keep: { _ in true })
+        guard let autoTiler, let left = leftTrees.removeValue(forKey: id), left.before.key == actualKey(of: id),
+              autoTiler.rebuild(left, returning: [id], keep: { _ in true })
         else { return false }
-        Log.debug("put the tree of \(tree.key) back as it was before window \(id) left it")
+        Log.debug("put the tree of \(left.before.key) back as it was before window \(id) left it")
         return true
     }
 
@@ -1289,10 +1304,11 @@ final class WindowManager {
     /// The window may return, as from full screen or another Space, so its tree is kept as it is now.
     func detachQuietly(_ id: WindowID) {
         let saved = prevRect[id]
-        if windows[id] != nil, let autoTiler, autoTiler.isAttached(id) {
-            leftTrees[id] = autoTiler.forest.snapshot().trees.first { $0.windows.contains(id) }
-        }
+        let before = windows[id] != nil ? autoTiler?.forest.snapshot().trees.first { $0.windows.contains(id) } : nil
         autoTiler?.detachWindow(id)
+        if let autoTiler, let before {
+            leftTrees[id] = LeftTree(before: before, after: autoTiler.snapshot(of: before.key))
+        }
         pendingRestore.removeValue(forKey: id)
         if let saved { prevRect[id] = saved }
     }
@@ -1846,7 +1862,10 @@ extension WindowManager: @preconcurrency TilingEnvironment {
                 target.width = maxWidth
             }
             if lastApplied[id] != target {
-                beforeTile[id] = Displays.onScreenFrame(of: id).map { (target, $0) }
+                beforeTile[id] = Displays.onScreenFrame(of: id).map { frame in
+                    let kept = lastApplied[id].map { keeper.isInPlace(id, frame: frame, tile: $0) } ?? false
+                    return (target, frame, kept)
+                }
             }
             lastApplied[id] = target
             keeper.assigned(id, tile: target)

@@ -98,6 +98,44 @@ public struct SavedTree: Codable, Equatable {
         }
         return windows(.fork(root))
     }
+
+    /// True if both trees hold the same windows in the same places: the same forks, orientations
+    /// and stacks, and the same splits within a hundredth. The selected tab of a stack does not count.
+    public static func sameLayout(_ a: SavedTree?, _ b: SavedTree?) -> Bool {
+        func same(_ a: SavedNode, _ b: SavedNode) -> Bool {
+            switch (a, b) {
+            case let (.window(a), .window(b)): a == b
+            case let (.stack(a, _), .stack(b, _)): a == b
+            case let (.fork(a), .fork(b)): same(a, b)
+            default: false
+            }
+        }
+        func same(_ a: SavedFork, _ b: SavedFork) -> Bool {
+            guard a.orientation == b.orientation, same(a.left, b.left) else { return false }
+            switch (a.right, b.right) {
+            case (nil, nil): return true
+            case let (right?, other?): return abs(a.ratio - b.ratio) <= 0.01 && same(right, other)
+            default: return false
+            }
+        }
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (a?, b?): return a.key == b.key && same(a.root, b.root)
+        default: return false
+        }
+    }
+}
+
+/// A tree as it was before windows left it, and as it was right after.
+public struct LeftTree {
+    public var before: SavedTree
+    /// Nil if the tree went with its last window.
+    public var after: SavedTree?
+
+    public init(before: SavedTree, after: SavedTree?) {
+        self.before = before
+        self.after = after
+    }
 }
 
 public struct SavedFork: Codable, Equatable {
@@ -146,8 +184,15 @@ extension Forest {
     /// Rebuilds a saved tree in `area`, with only the windows that `keep` accepts.
     ///
     /// A fork that lost one branch becomes its other branch, and a stack of one becomes a window.
+    /// `reuse` can name a stack that holds some of a saved stack's windows already. It is used again,
+    /// with its selected tab, so whatever follows that stack, as its tab bar, stays with it.
     /// Returns the new top-level fork, or nil if no window is left or the workspace has a tree already.
-    func rebuild(_ tree: SavedTree, area: Rect, keep: (WindowID) -> Bool) -> Fork? {
+    func rebuild(
+        _ tree: SavedTree,
+        area: Rect,
+        keep: (WindowID) -> Bool,
+        reuse: ([WindowID]) -> StackNode? = { _ in nil }
+    ) -> Fork? {
         let key = tree.key
         guard findToplevel(key) == nil else { return nil }
 
@@ -163,6 +208,11 @@ extension Forest {
                 let kept = windows.filter(usable)
                 guard let first = kept.first else { return nil }
                 guard kept.count > 1 else { return .window(first) }
+                if let stack = reuse(kept) {
+                    stack.entities = kept
+                    if !kept.contains(stack.active) { stack.active = kept.contains(active) ? active : first }
+                    return .stack(stack)
+                }
                 let stack = createStack(window: first)
                 stack.entities = kept
                 stack.active = kept.contains(active) ? active : first
