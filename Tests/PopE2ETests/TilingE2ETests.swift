@@ -58,7 +58,7 @@ struct TilingE2ETests {
         let a = try session.app.open("A")
         let b = try session.app.open("B")
         try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
-        try await session.expectKeyWindow(b)
+        try await session.expectKeyWindow(b, bringForward: true)
 
         Keys.superPress(Keys.left)
         try await session.expectKeyWindow(a)
@@ -72,17 +72,11 @@ struct TilingE2ETests {
         let area = try session.app.workArea()
         let a = try session.app.open("A")
         let b = try session.app.open("B")
-        // The app can acknowledge creation before the window server publishes its frame.
-        var initialFrame: Rect?
-        let frameAvailable = try await waitUntil(timeout: .seconds(5)) {
-            initialFrame = E2E.frame(of: b)
-            return initialFrame != nil
-        }
-        try #require(frameAvailable, "Window B did not appear in the window server")
-        let originalFrame = try #require(initialFrame)
+        // A window grows while it opens, and the window server reports each step. Wait for the final frame.
+        let originalFrame = try #require(await session.expectSteadyFrame(of: b, for: .milliseconds(500)))
         try session.startPopMac()
         try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
-        try await session.expectKeyWindow(b)
+        try await session.expectKeyWindow(b, bringForward: true)
 
         // B floats at its size from before tiling, and A takes the whole area.
         Keys.superPress(Keys.g)
@@ -91,6 +85,7 @@ struct TilingE2ETests {
         // of rounding, as they do for tiled windows on different display scales.
         try await session.expectFrames([b: originalFrame])
 
+        try await session.expectKeyWindow(b, bringForward: true)
         Keys.superPress(Keys.g)
         try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
     }
@@ -103,7 +98,7 @@ struct TilingE2ETests {
         let a = try session.app.open("A")
         let b = try session.app.open("B")
         try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
-        try await session.expectKeyWindow(b)
+        try await session.expectKeyWindow(b, bringForward: true)
 
         Keys.superPress(Keys.o)
         try await session.expectFrames([a: area.half(.up), b: area.half(.down)])
@@ -156,7 +151,7 @@ struct TilingE2ETests {
         // Like the Android emulator, the window shrinks to a 9:20 frame a moment after each resize.
         try session.app.keepRatio(phone, width: 9, height: 20)
         try await session.expectFrames([a: area.half(.left)])
-        try await session.expectKeyWindow(phone)
+        try await session.expectKeyWindow(phone, bringForward: true)
 
         // Pop Mac used to snap the window back to its whole tile, and the two never stopped.
         let right = area.half(.right)
@@ -179,7 +174,7 @@ struct TilingE2ETests {
         let a = try session.app.open("A")
         let b = try session.app.open("B")
         try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
-        try await session.expectKeyWindow(b)
+        try await session.expectKeyWindow(b, bringForward: true)
 
         // A fresh start splits a wide display left and right. Top and bottom must come from the saved layout.
         Keys.superPress(Keys.o)

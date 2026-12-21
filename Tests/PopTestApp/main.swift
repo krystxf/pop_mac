@@ -9,6 +9,7 @@ import AppKit
 //     close <title>            closes a window
 //     focus <title>            makes the app active and the window key
 //     key                      answers the title of the key window, or "-"
+//     active                   answers "yes" if the app is the active app, or "no"
 //     move <title> x y w h     sets a frame, in top-left-origin coordinates
 //     size <title>             answers the size of the window's content: w h
 //     ratio <title> w h        makes the window keep the aspect ratio w:h of its content,
@@ -63,6 +64,8 @@ final class TestApp {
             return "ok"
         case "key":
             return NSApp.keyWindow?.title ?? "-"
+        case "active":
+            return NSApp.isActive ? "yes" : "no"
         case "size":
             guard let window = windows[title] else { return "error: no window \(title)" }
             let content = window.contentRect(forFrameRect: window.frame)
