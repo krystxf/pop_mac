@@ -111,6 +111,8 @@ final class WindowManager {
     /// after two seconds and the last after eight more. A minimum gets one.
     private var lookedAgain: [WindowID: (tile: Rect, count: Int)] = [:]
     private var probedMinimums: [WindowID: Size] = [:]
+    /// Windows whose apps are being asked for their frames off the main thread.
+    private var askedForFrame: Set<WindowID> = []
     /// The frame that each window had when it got its current tile.
     /// `kept` is true if that frame was one of its own, which it kept in its tile before.
     private var beforeTile: [WindowID: (tile: Rect, frame: Rect, kept: Bool)] = [:]
@@ -621,8 +623,8 @@ final class WindowManager {
     /// macOS shows only the selected tab of a tab group, at the group's frame.
     /// The replaced tab is either hidden now, or was just closed.
     private func tabSibling(of id: WindowID) -> WindowID? {
-        guard let autoTiler, let window = windows[id], let frame = window.frame,
-              let key = actualKey(of: id)
+        guard let autoTiler, let window = windows[id], let frame = currentFrame(of: id),
+              let key = actualKey(of: id, frame: frame)
         else { return nil }
 
         for (other, closing) in closingTabs
@@ -728,42 +730,14 @@ final class WindowManager {
                 autoTiler.detachWindow(id)
                 continue
             }
-            if window.isFullscreen {
-                // Native full screen moves the window to its own Space.
-                detachQuietly(id)
+            // The window server knows a window in its tile without a call to the app.
+            if let server = Displays.onScreenFrame(of: id), server.approximatelyEquals(tile, tolerance: 1) {
+                if judge(window, frame: server, tile: tile, noticed: entry.noticed) { retile.insert(id) }
                 continue
             }
-            // The window server knows a window in its tile without a call to the app. For any other
-            // frame the app answers: the window server reports thumbnails in Mission Control.
-            // A silent app is tiled again when it answers.
-            let server = Displays.onScreenFrame(of: id)
-            guard let frame = server?.approximatelyEquals(tile, tolerance: 1) == true ? server : window.frame else { continue }
-
-            let sinceSet = max(0, entry.noticed.timeIntervalSince(lastSet[id] ?? .distantPast))
-            switch keeper.check(id, frame: frame, tile: tile, sinceSet: sinceSet, now: ProcessInfo.processInfo.systemUptime) {
-            case .inPlace:
-                if frame.approximatelyEquals(tile, tolerance: 2) { forgetMinimum(id, accepted: frame) }
-            case .place:
-                Log.debug("window \(id) is at \(frame), not in its tile \(tile); moving it there")
-                place(window, in: tile)
-            case .keepsOwnSize:
-                Log.debug("window \(id) keeps its own frame \(frame) in its tile \(tile)")
-                if keeper.neverTookTile(id, tile: tile) { scheduleSecondLook(id, tile: tile) }
-            case .refuses:
-                // A window that is larger than its tile gets a tile that fits, and its neighbors the rest.
-                if learnMinimum(id, target: tile, frame: frame) {
-                    retile.insert(id)
-                    if probedMinimums[id] != minimumSizes[id] {
-                        let refused = Size(width: tile.width, height: tile.height)
-                        secondLooks[id] = (ProcessInfo.processInfo.systemUptime + 4, .minimum(refused: refused))
-                    }
-                } else {
-                    Log.debug("window \(id) stays at \(frame), not in its tile \(tile)")
-                    scheduleSecondLook(id, tile: tile)
-                }
-            case .givesUp:
-                Log.info("window \(id) keeps leaving its tile; it stays at \(frame)")
-            }
+            // For any other frame the app answers: the window server reports thumbnails in Mission
+            // Control. A busy app takes its time for that, so it is asked off the main thread.
+            askForFrame(window, tile: tile, noticed: entry.noticed)
         }
 
         scheduleHint()
@@ -771,6 +745,77 @@ final class WindowManager {
             autoTiler.reflow(id)
         }
         if let next = pendingChecks.values.map(\.due).min() { wakeChecks(at: next) }
+    }
+
+    /// Asks a window's app for its frame off the main thread, and judges the window by the answer.
+    private func askForFrame(_ window: ManagedWindow, tile: Rect, noticed: Date) {
+        let id = window.id
+        guard askedForFrame.insert(id).inserted else { return }
+        let asked = Date()
+        // Accessibility elements may be used from any thread.
+        nonisolated(unsafe) let element = window.element
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let fullscreen: Bool = AX.get(element, "AXFullScreen") ?? false
+            let frame = fullscreen ? nil : AX.frame(element)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.frameAnswered(id, tile: tile, noticed: noticed, asked: asked, fullscreen: fullscreen, frame: frame)
+                }
+            }
+        }
+    }
+
+    private func frameAnswered(_ id: WindowID, tile: Rect, noticed: Date, asked: Date, fullscreen: Bool, frame: Rect?) {
+        askedForFrame.remove(id)
+        guard let autoTiler, let window = windows[id], autoTiler.isAttached(id) else { return }
+        if fullscreen {
+            // Native full screen moves the window to its own Space.
+            detachQuietly(id)
+            return
+        }
+        // A silent app is tiled again when it answers.
+        guard let frame else { return }
+        // The answer is about the window as it was when the app was asked. If Pop Mac moved the
+        // window since, or the mouse took it, a later check judges it.
+        let moved = lastApplied[id] != tile || animator.target(of: id) != nil || (lastSet[id] ?? .distantPast) > asked
+        let held = isMouseDown || stackDrag != nil || SpaceMover.isMoving || isSwitchingSpaces
+            || mouse?.isBusy(generation: spaceSwitches.generation) == true
+        guard !moved, !held, maximized[id] == nil else {
+            if !moved { scheduleCheck(id, after: 0.2) }
+            return
+        }
+        if judge(window, frame: frame, tile: tile, noticed: noticed) { autoTiler.reflow(id) }
+        scheduleHint()
+    }
+
+    /// Decides about a tiled window at `frame`, and acts on it. Returns true if its tree needs a new layout.
+    private func judge(_ window: ManagedWindow, frame: Rect, tile: Rect, noticed: Date) -> Bool {
+        let id = window.id
+        let sinceSet = max(0, noticed.timeIntervalSince(lastSet[id] ?? .distantPast))
+        switch keeper.check(id, frame: frame, tile: tile, sinceSet: sinceSet, now: ProcessInfo.processInfo.systemUptime) {
+        case .inPlace:
+            if frame.approximatelyEquals(tile, tolerance: 2) { forgetMinimum(id, accepted: frame) }
+        case .place:
+            Log.debug("window \(id) is at \(frame), not in its tile \(tile); moving it there")
+            place(window, in: tile)
+        case .keepsOwnSize:
+            Log.debug("window \(id) keeps its own frame \(frame) in its tile \(tile)")
+            if keeper.neverTookTile(id, tile: tile) { scheduleSecondLook(id, tile: tile) }
+        case .refuses:
+            // A window that is larger than its tile gets a tile that fits, and its neighbors the rest.
+            if learnMinimum(id, target: tile, frame: frame) {
+                if probedMinimums[id] != minimumSizes[id] {
+                    let refused = Size(width: tile.width, height: tile.height)
+                    secondLooks[id] = (ProcessInfo.processInfo.systemUptime + 4, .minimum(refused: refused))
+                }
+                return true
+            }
+            Log.debug("window \(id) stays at \(frame), not in its tile \(tile)")
+            scheduleSecondLook(id, tile: tile)
+        case .givesUp:
+            Log.info("window \(id) keeps leaving its tile; it stays at \(frame)")
+        }
+        return false
     }
 
     /// Moves a window to its tile, and checks its frame when it arrives.
@@ -933,6 +978,7 @@ final class WindowManager {
         lookedAgain.removeValue(forKey: id)
         probedMinimums.removeValue(forKey: id)
         beforeTile.removeValue(forKey: id)
+        askedForFrame.remove(id)
         levels.removeValue(forKey: id)
         pendingChecks.removeValue(forKey: id)
         floating.remove(id)
@@ -1190,9 +1236,9 @@ final class WindowManager {
 
     /// The workspace key from the window's real frame and Space.
     func actualKey(of id: WindowID, frame: Rect? = nil) -> WorkspaceKey? {
-        // AX reports the app's real frame; the window-server frame includes Space animation offsets.
-        // The window server's frame is the fallback when the app does not answer.
-        guard let window = windows[id], let frame = frame ?? window.frame ?? Displays.onScreenFrame(of: id),
+        // The window server's frame needs no call to the app, but it slides with a Space switch.
+        // The app reports its real frame then, and for a window that is not on screen.
+        guard windows[id] != nil, let frame = frame ?? currentFrame(of: id),
               let display = Displays.display(for: frame, in: displays)
         else { return nil }
         // After a window crosses displays, macOS can still report its old display's Space.
