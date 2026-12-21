@@ -111,6 +111,8 @@ final class WindowManager {
     /// after two seconds and the last after eight more. A minimum gets one.
     private var lookedAgain: [WindowID: (tile: Rect, count: Int)] = [:]
     private var probedMinimums: [WindowID: Size] = [:]
+    /// Windows whose apps are being asked for their frames off the main thread.
+    private var askedForFrame: Set<WindowID> = []
     /// The frame that each window had when it got its current tile.
     /// `kept` is true if that frame was one of its own, which it kept in its tile before.
     private var beforeTile: [WindowID: (tile: Rect, frame: Rect, kept: Bool)] = [:]
@@ -123,6 +125,24 @@ final class WindowManager {
     private var offscreenStrikes: [WindowID: Int] = [:]
     /// How many checks in a row found each tilable window on screen but untiled.
     private var untiledStrikes: [WindowID: Int] = [:]
+    /// An Accessibility element as a dictionary key. Two elements for the same window are equal.
+    private struct ElementKey: Hashable {
+        let element: AXUIElement
+
+        static func == (a: ElementKey, b: ElementKey) -> Bool { CFEqual(a.element, b.element) }
+        func hash(into hasher: inout Hasher) { hasher.combine(CFHash(element)) }
+    }
+
+    /// The window numbers of elements that an app was asked about, with the app's process.
+    private var windowNumbers: [ElementKey: (pid: pid_t, id: WindowID)] = [:]
+    /// The Spaces whose windows were all asked for once.
+    private var scannedSpaces: Set<WorkspaceKey> = []
+    /// Windows that were turned down because they are no standard windows, and until when that holds.
+    private var notStandard: [WindowID: TimeInterval] = [:]
+    /// Windows on screen that their apps do not list as windows. They are no windows to the user.
+    private var unlisted: Set<WindowID> = []
+    /// Windows whose check came due while their app was being asked for their frame.
+    private var checkAfterAnswer: Set<WindowID> = []
     /// For the end-to-end tests: the only app whose windows Pop Mac manages.
     private let onlyPID = ProcessInfo.processInfo.environment["POP_MAC_ONLY_PID"].flatMap { pid_t($0) }
 
@@ -349,6 +369,7 @@ final class WindowManager {
         }
         observers.removeValue(forKey: pid)
         hiddenTrees.removeValue(forKey: pid)
+        windowNumbers = windowNumbers.filter { $0.value.pid != pid }
     }
 
     // MARK: - Windows
@@ -356,12 +377,23 @@ final class WindowManager {
     /// Starts tracking a window, if it is a standard window.
     @discardableResult
     private func register(_ element: AXUIElement, _ observer: AppObserver) -> ManagedWindow? {
-        guard let id = AX.windowID(element) else { return nil }
+        // A window that is tracked already is found without a call to its app. Safari takes
+        // up to half a second to say the number of one window.
+        if let known = windows.values.first(where: { $0.pid == observer.pid && CFEqual($0.element, element) }) { return known }
+        guard let id = windowNumber(of: element, pid: observer.pid) else { return nil }
         if let existing = windows[id] { return existing }
 
         let window = ManagedWindow(id: id, element: element, app: observer.app, pid: observer.pid, appElement: observer.element)
         // Minimized windows report the dialog subrole until they are restored.
-        guard window.isStandard || (window.role == kAXWindowRole && window.isMinimized) else { return nil }
+        guard window.isStandard || (window.role == kAXWindowRole && window.isMinimized) else {
+            // An app that did not answer said nothing about the window.
+            if window.role != nil, window.subrole != nil {
+                notStandard[id] = ProcessInfo.processInfo.systemUptime + 30
+            }
+            return nil
+        }
+        notStandard.removeValue(forKey: id)
+        unlisted.remove(id)
 
         windows[id] = window
         AXUIElementSetMessagingTimeout(element, 1.0)
@@ -371,10 +403,39 @@ final class WindowManager {
     }
 
     /// Starts tracking every window that the apps list now: their windows on the Spaces in view.
-    private func registerAllWindows() {
-        for observer in observers.values {
-            for element in observer.windows() {
+    ///
+    /// With `onlyUnknown`, only those apps are asked that show a window on screen which is not
+    /// tracked, and was not turned down in the last half minute. The window server knows that
+    /// without a call to any app, and most of the time there is no such app.
+    private func registerAllWindows(onlyUnknown: Bool = false) {
+        guard onlyUnknown else {
+            for observer in observers.values {
+                for element in observer.windows() {
+                    register(element, observer)
+                }
+            }
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        notStandard = notStandard.filter { $0.value > now }
+        let onScreen = Displays.onScreenWindows()
+        func isUnknown(_ window: Displays.OnScreenWindow) -> Bool {
+            windows[window.id] == nil && notStandard[window.id] == nil && !unlisted.contains(window.id)
+        }
+        let asked = Set(onScreen.filter { isUnknown($0) && observers[$0.pid] != nil }.map(\.pid))
+        guard !asked.isEmpty else { return }
+        // A window keeps its number for as long as it exists, on screen or not.
+        if let all = Displays.allWindowIDs() { unlisted.formIntersection(all) }
+        for pid in asked {
+            // An app that does not answer is asked again on a later turn.
+            guard let observer = observers[pid], let listed = observer.listedWindows() else { continue }
+            for element in listed {
                 register(element, observer)
+            }
+            // Many apps keep windows on screen that they do not list, as Safari's status bar over
+            // a page. The app is not asked about them again.
+            for window in onScreen where window.pid == pid && isUnknown(window) {
+                unlisted.insert(window.id)
             }
         }
     }
@@ -385,16 +446,40 @@ final class WindowManager {
     /// It matters during animations, which send many move events.
     private func lookup(_ element: AXUIElement, pid: pid_t) -> WindowID? {
         if let window = windows.values.first(where: { $0.pid == pid && CFEqual($0.element, element) }) { return window.id }
-        if let id = AX.windowID(element), windows[id] != nil { return id }
+        if let id = windowNumber(of: element, pid: pid), windows[id] != nil { return id }
         return nil
     }
 
+    /// The window number of an element. The app is asked once for each element, and the answer is kept.
+    ///
+    /// An app sends events about windows that are not tracked too, as popovers. Each event is
+    /// looked up more than once, and Safari takes up to half a second for one answer.
+    private func windowNumber(of element: AXUIElement, pid: pid_t) -> WindowID? {
+        let key = ElementKey(element: element)
+        if let known = windowNumbers[key] { return known.id }
+        guard let id = AX.windowID(element) else { return nil }
+        // An app makes new elements all the time, so the oldest answers go.
+        if windowNumbers.count >= 512 { windowNumbers.removeAll() }
+        windowNumbers[key] = (pid, id)
+        return id
+    }
+
+    /// The focused window of the app in front.
+    ///
+    /// Every keyboard action starts here, so it should not wait for a busy app. The window that
+    /// took focus last is still the focused one if it belongs to the app in front and the window
+    /// server shows it in front of that app's other windows. Only otherwise is the app asked.
     func focusedWindow() -> ManagedWindow? {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let pid = Processes.pid(of: app),
-              let observer = observers[pid],
-              let element = observer.focusedWindow()
+              let observer = observers[pid]
         else { return nil }
+        if let last = prevFocused[1], let window = windows[last], window.pid == pid,
+           Displays.frontWindow(of: pid, skipping: unlisted) == last
+        {
+            return window
+        }
+        guard let element = observer.focusedWindow() else { return nil }
         if let id = lookup(element, pid: pid) { return windows[id] }
         return register(element, observer)
     }
@@ -406,10 +491,12 @@ final class WindowManager {
         if case .windowCreated = event {} else if let element = event.window {
             known = lookup(element, pid: pid)
         }
-        // The window's kept answers are stale after any event but a move, which changes none of them.
-        // A dragged window sends moves all the time, and its app is slow to answer then.
-        if case .windowMoved = event {} else if let known {
-            windows[known]?.expireAnswers()
+        // The window's kept answers are stale after any event but a move or a change of focus, which
+        // change none of them. A dragged window sends moves all the time, and its app is slow to
+        // answer then. So is an app that just came to the front.
+        switch event {
+        case .windowMoved, .focusedWindowChanged: break
+        default: if let known { windows[known]?.expireAnswers() }
         }
 
         switch event {
@@ -581,8 +668,8 @@ final class WindowManager {
     /// macOS shows only the selected tab of a tab group, at the group's frame.
     /// The replaced tab is either hidden now, or was just closed.
     private func tabSibling(of id: WindowID) -> WindowID? {
-        guard let autoTiler, let window = windows[id], let frame = window.frame,
-              let key = actualKey(of: id)
+        guard let autoTiler, let window = windows[id], let frame = currentFrame(of: id),
+              let key = actualKey(of: id, frame: frame)
         else { return nil }
 
         for (other, closing) in closingTabs
@@ -688,42 +775,14 @@ final class WindowManager {
                 autoTiler.detachWindow(id)
                 continue
             }
-            if window.isFullscreen {
-                // Native full screen moves the window to its own Space.
-                detachQuietly(id)
+            // The window server knows a window in its tile without a call to the app.
+            if let server = Displays.onScreenFrame(of: id), server.approximatelyEquals(tile, tolerance: 1) {
+                if judge(window, frame: server, tile: tile, noticed: entry.noticed) { retile.insert(id) }
                 continue
             }
-            // The window server knows a window in its tile without a call to the app. For any other
-            // frame the app answers: the window server reports thumbnails in Mission Control.
-            // A silent app is tiled again when it answers.
-            let server = Displays.onScreenFrame(of: id)
-            guard let frame = server?.approximatelyEquals(tile, tolerance: 1) == true ? server : window.frame else { continue }
-
-            let sinceSet = max(0, entry.noticed.timeIntervalSince(lastSet[id] ?? .distantPast))
-            switch keeper.check(id, frame: frame, tile: tile, sinceSet: sinceSet, now: ProcessInfo.processInfo.systemUptime) {
-            case .inPlace:
-                if frame.approximatelyEquals(tile, tolerance: 2) { forgetMinimum(id, accepted: frame) }
-            case .place:
-                Log.debug("window \(id) is at \(frame), not in its tile \(tile); moving it there")
-                place(window, in: tile)
-            case .keepsOwnSize:
-                Log.debug("window \(id) keeps its own frame \(frame) in its tile \(tile)")
-                if keeper.neverTookTile(id, tile: tile) { scheduleSecondLook(id, tile: tile) }
-            case .refuses:
-                // A window that is larger than its tile gets a tile that fits, and its neighbors the rest.
-                if learnMinimum(id, target: tile, frame: frame) {
-                    retile.insert(id)
-                    if probedMinimums[id] != minimumSizes[id] {
-                        let refused = Size(width: tile.width, height: tile.height)
-                        secondLooks[id] = (ProcessInfo.processInfo.systemUptime + 4, .minimum(refused: refused))
-                    }
-                } else {
-                    Log.debug("window \(id) stays at \(frame), not in its tile \(tile)")
-                    scheduleSecondLook(id, tile: tile)
-                }
-            case .givesUp:
-                Log.info("window \(id) keeps leaving its tile; it stays at \(frame)")
-            }
+            // For any other frame the app answers: the window server reports thumbnails in Mission
+            // Control. A busy app takes its time for that, so it is asked off the main thread.
+            askForFrame(window, tile: tile, noticed: entry.noticed)
         }
 
         scheduleHint()
@@ -731,6 +790,86 @@ final class WindowManager {
             autoTiler.reflow(id)
         }
         if let next = pendingChecks.values.map(\.due).min() { wakeChecks(at: next) }
+    }
+
+    /// Asks a window's app for its frame off the main thread, and judges the window by the answer.
+    private func askForFrame(_ window: ManagedWindow, tile: Rect, noticed: Date) {
+        let id = window.id
+        guard askedForFrame.insert(id).inserted else {
+            // The answer on its way is about the window as it was. It is checked again after it.
+            checkAfterAnswer.insert(id)
+            return
+        }
+        let asked = Date()
+        // Accessibility elements may be used from any thread.
+        nonisolated(unsafe) let element = window.element
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let fullscreen: Bool = AX.get(element, "AXFullScreen") ?? false
+            let frame = fullscreen ? nil : AX.frame(element)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.frameAnswered(id, tile: tile, noticed: noticed, asked: asked, fullscreen: fullscreen, frame: frame)
+                }
+            }
+        }
+    }
+
+    private func frameAnswered(_ id: WindowID, tile: Rect, noticed: Date, asked: Date, fullscreen: Bool, frame: Rect?) {
+        askedForFrame.remove(id)
+        let again = checkAfterAnswer.remove(id) != nil
+        guard let autoTiler, let window = windows[id], autoTiler.isAttached(id) else { return }
+        defer { if again, autoTiler.isAttached(id) { scheduleCheck(id, after: 0) } }
+        if fullscreen {
+            // Native full screen moves the window to its own Space.
+            detachQuietly(id)
+            return
+        }
+        // A silent app is tiled again when it answers.
+        guard let frame else { return }
+        // The answer is about the window as it was when the app was asked. If Pop Mac moved the
+        // window since, or the mouse took it, a later check judges it.
+        let moved = lastApplied[id] != tile || animator.target(of: id) != nil || (lastSet[id] ?? .distantPast) > asked
+        let uptime = ProcessInfo.processInfo.systemUptime
+        var held = isMouseDown || stackDrag != nil || SpaceMover.isMoving || isSwitchingSpaces
+            || mouse?.isBusy(generation: spaceSwitches.generation) == true
+        // Right after the button went up, the drop of a dragged window may not be known yet.
+        if held { lastHeld = uptime } else { held = uptime - lastHeld < 0.3 }
+        guard !moved, !held, maximized[id] == nil else {
+            if !moved { scheduleCheck(id, after: 0.2) }
+            return
+        }
+        if judge(window, frame: frame, tile: tile, noticed: noticed) { autoTiler.reflow(id) }
+        scheduleHint()
+    }
+
+    /// Decides about a tiled window at `frame`, and acts on it. Returns true if its tree needs a new layout.
+    private func judge(_ window: ManagedWindow, frame: Rect, tile: Rect, noticed: Date) -> Bool {
+        let id = window.id
+        let sinceSet = max(0, noticed.timeIntervalSince(lastSet[id] ?? .distantPast))
+        switch keeper.check(id, frame: frame, tile: tile, sinceSet: sinceSet, now: ProcessInfo.processInfo.systemUptime) {
+        case .inPlace:
+            if frame.approximatelyEquals(tile, tolerance: 2) { forgetMinimum(id, accepted: frame) }
+        case .place:
+            Log.debug("window \(id) is at \(frame), not in its tile \(tile); moving it there")
+            place(window, in: tile)
+        case .keepsOwnSize:
+            Log.debug("window \(id) keeps its own frame \(frame) in its tile \(tile)")
+            if keeper.neverTookTile(id, tile: tile) { scheduleSecondLook(id, tile: tile) }
+        case .refuses:
+            // A window that is larger than its tile gets a tile that fits, and its neighbors the rest.
+            if learnMinimum(id, target: tile, frame: frame) {
+                if probedMinimums[id] != minimumSizes[id] {
+                    let refused = Size(width: tile.width, height: tile.height)
+                    secondLooks[id] = (ProcessInfo.processInfo.systemUptime + 4, .minimum(refused: refused))
+                }
+                return true
+            }
+            Log.debug("window \(id) stays at \(frame), not in its tile \(tile)")
+            scheduleSecondLook(id, tile: tile)
+        case .givesUp:
+            Log.info("window \(id) keeps leaving its tile; it stays at \(frame)")
+        }
+        return false
     }
 
     /// Moves a window to its tile, and checks its frame when it arrives.
@@ -893,6 +1032,8 @@ final class WindowManager {
         lookedAgain.removeValue(forKey: id)
         probedMinimums.removeValue(forKey: id)
         beforeTile.removeValue(forKey: id)
+        askedForFrame.remove(id)
+        checkAfterAnswer.remove(id)
         levels.removeValue(forKey: id)
         pendingChecks.removeValue(forKey: id)
         floating.remove(id)
@@ -1025,7 +1166,11 @@ final class WindowManager {
 
         // A tiled window that is not at its tile goes there, also when its change sent no event.
         // The window server's frames need no call to the apps. The check asks the app.
-        if slowTurn { runSecondLooks() }
+        if slowTurn {
+            runSecondLooks()
+            // A window that sent no event when it opened is found here.
+            registerAllWindows(onlyUnknown: true)
+        }
         // It runs on the slow turns only: while Mission Control shows the windows elsewhere, every
         // window would have its app asked on every turn.
         for window in onScreen where slowTurn && autoTiler.isAttached(window.id) && stackDrag == nil {
@@ -1083,7 +1228,11 @@ final class WindowManager {
             return
         }
         displays = Displays.all()
-        registerAllWindows()
+        // The windows of a Space are not known before the first visit, the minimized ones included.
+        // After that, only the apps with a new window on screen are asked.
+        let keys = Set(displays.map { currentKey(of: $0) })
+        registerAllWindows(onlyUnknown: keys.isSubset(of: scannedSpaces))
+        scannedSpaces.formUnion(keys)
 
         if let autoTiler {
             restoreSavedTrees()
@@ -1142,9 +1291,9 @@ final class WindowManager {
 
     /// The workspace key from the window's real frame and Space.
     func actualKey(of id: WindowID, frame: Rect? = nil) -> WorkspaceKey? {
-        // AX reports the app's real frame; the window-server frame includes Space animation offsets.
-        // The window server's frame is the fallback when the app does not answer.
-        guard let window = windows[id], let frame = frame ?? window.frame ?? Displays.onScreenFrame(of: id),
+        // The window server's frame needs no call to the app, but it slides with a Space switch.
+        // The app reports its real frame then, and for a window that is not on screen.
+        guard windows[id] != nil, let frame = frame ?? currentFrame(of: id),
               let display = Displays.display(for: frame, in: displays)
         else { return nil }
         // After a window crosses displays, macOS can still report its old display's Space.

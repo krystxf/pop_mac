@@ -102,6 +102,8 @@ enum Displays {
     struct OnScreenWindow {
         let id: CGWindowID
         let frame: Rect
+        /// The process that owns the window.
+        let pid: pid_t
     }
 
     /// Every normal window that is visible on screen, from front to back.
@@ -116,8 +118,16 @@ enum Displays {
                   let id = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
                   let frame = frame(in: entry)
             else { return nil }
-            return OnScreenWindow(id: id, frame: frame)
+            let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+            return OnScreenWindow(id: id, frame: frame, pid: pid)
         }
+    }
+
+    /// The normal window of a process that is in front of its other windows on screen.
+    ///
+    /// `skipping` holds windows that are no windows to the user, as the clear overlays of some apps.
+    static func frontWindow(of pid: pid_t, skipping: Set<CGWindowID> = []) -> CGWindowID? {
+        onScreenWindows().first { $0.pid == pid && !skipping.contains($0.id) }?.id
     }
 
     /// The ids of every normal window that is visible on screen, from front to back.

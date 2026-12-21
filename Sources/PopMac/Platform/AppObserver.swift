@@ -99,6 +99,19 @@ final class AppObserver {
         AX.elements(element, kAXWindowsAttribute)
     }
 
+    /// The application's windows on the current Spaces, or nil if the application did not answer.
+    func listedWindows() -> [AXUIElement]? {
+        let answer: AX.Answer<[AnyObject]> = AX.ask(element, kAXWindowsAttribute)
+        switch answer {
+        case let .value(array):
+            return array.compactMap { item in
+                CFGetTypeID(item) == AXUIElementGetTypeID() ? (item as! AXUIElement) : nil
+            }
+        case .none: return []
+        case .silent: return nil
+        }
+    }
+
     func focusedWindow() -> AXUIElement? {
         AX.element(element, kAXFocusedWindowAttribute)
     }
