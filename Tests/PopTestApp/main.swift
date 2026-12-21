@@ -15,10 +15,37 @@ import AppKit
 //     ratio <title> w h        makes the window keep the aspect ratio w:h of its content,
 //                              as the Android emulator does: a moment after each resize,
 //                              it shrinks to the largest such frame, and keeps its top-left corner
+//     min <title> w h          gives the window a minimum size
+//     minimize <title>         minimizes the window
+//     restore <title>          brings a minimized window back
+//     hide                     hides the app
+//     unhide                   shows the app again
+//     busy <title> <seconds>   makes the window ignore every new frame for that long, like a window
+//                              of an app that is too busy to resize it
 //     area                     answers the work area of the main display: x y w h,
 //                              in top-left-origin coordinates
 //
 // The app quits when stdin closes, so it never outlives the test.
+
+/// A window that can ignore new frames for a while.
+final class BusyWindow: NSWindow {
+    var busyUntil = Date.distantPast
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        if Date() < busyUntil { return }
+        super.setFrame(frameRect, display: flag)
+    }
+
+    override func setFrameOrigin(_ point: NSPoint) {
+        if Date() < busyUntil { return }
+        super.setFrameOrigin(point)
+    }
+
+    override func setFrameTopLeftPoint(_ point: NSPoint) {
+        if Date() < busyUntil { return }
+        super.setFrameTopLeftPoint(point)
+    }
+}
 
 @MainActor
 final class TestApp {
@@ -37,7 +64,7 @@ final class TestApp {
         switch command {
         case "open":
             let area = screen.visibleFrame
-            let window = NSWindow(
+            let window = BusyWindow(
                 contentRect: NSRect(x: area.midX - 200, y: area.midY - 150, width: 400, height: 300),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered,
@@ -76,6 +103,32 @@ final class TestApp {
             guard numbers.count == 2, numbers.allSatisfy({ $0 > 0 }) else { return "error: ratio needs w h" }
             ratios[title] = NSSize(width: numbers[0], height: numbers[1])
             scheduleRefit(title)
+            return "ok"
+        case "min":
+            guard let window = windows[title] else { return "error: no window \(title)" }
+            let numbers = words.dropFirst(2).compactMap(Double.init)
+            guard numbers.count == 2 else { return "error: min needs w h" }
+            window.minSize = NSSize(width: numbers[0], height: numbers[1])
+            return "ok"
+        case "minimize":
+            guard let window = windows[title] else { return "error: no window \(title)" }
+            window.miniaturize(nil)
+            return "ok"
+        case "restore":
+            guard let window = windows[title] else { return "error: no window \(title)" }
+            window.deminiaturize(nil)
+            return "ok"
+        case "hide":
+            NSApp.hide(nil)
+            return "ok"
+        case "unhide":
+            NSApp.unhide(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return "ok"
+        case "busy":
+            guard let window = windows[title] as? BusyWindow else { return "error: no window \(title)" }
+            guard words.count > 2, let seconds = Double(words[2]) else { return "error: busy needs seconds" }
+            window.busyUntil = Date().addingTimeInterval(seconds)
             return "ok"
         case "area":
             // This app runs an event loop, so its screens are current, unlike the test process's.

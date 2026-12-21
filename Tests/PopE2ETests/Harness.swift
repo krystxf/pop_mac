@@ -50,10 +50,11 @@ enum Keys {
     static let right: CGKeyCode = 124
     static let g: CGKeyCode = 5
     static let o: CGKeyCode = 31
+    static let m: CGKeyCode = 46
 
     /// Presses a key with Super, which is ⌃⌥ by default.
-    static func superPress(_ code: CGKeyCode) {
-        let flags: CGEventFlags = [.maskControl, .maskAlternate]
+    static func superPress(_ code: CGKeyCode, shift: Bool = false) {
+        let flags: CGEventFlags = shift ? [.maskControl, .maskAlternate, .maskShift] : [.maskControl, .maskAlternate]
         for down in [true, false] {
             let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
             event?.flags = flags
@@ -90,6 +91,15 @@ final class TestApp {
 
     /// Makes a window keep the aspect ratio `width:height` of its content, as the Android emulator does.
     func keepRatio(_ window: TestWindow, width: Double, height: Double) throws { try send("ratio \(window.title) \(width) \(height)") }
+
+    func setMinimumSize(of window: TestWindow, width: Double, height: Double) throws { try send("min \(window.title) \(width) \(height)") }
+    func minimize(_ window: TestWindow) throws { try send("minimize \(window.title)") }
+    func restore(_ window: TestWindow) throws { try send("restore \(window.title)") }
+    func hide() throws { try send("hide") }
+    func unhide() throws { try send("unhide") }
+
+    /// Makes a window ignore every new frame for `seconds`, like a window of a busy app.
+    func keepBusy(_ window: TestWindow, for seconds: Double) throws { try send("busy \(window.title) \(seconds)") }
 
     /// The title of the key window, or "-".
     func keyWindow() throws -> String { try send("key") }
@@ -269,6 +279,32 @@ final class Session {
             "\(window): expected \(expected[window]!), got \(E2E.frame(of: window).map { "\($0)" } ?? "nothing")"
         }
         Issue.record("Frames did not settle:\n\(report.joined(separator: "\n"))\n\(logTail())", sourceLocation: sourceLocation)
+    }
+
+    /// Waits until the windows cover `area` exactly: each inside it, none over another, and no hole.
+    func expectCover(
+        of windows: [TestWindow],
+        in area: Rect,
+        timeout: Duration = .seconds(8),
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        func covers() -> Bool {
+            let frames = windows.compactMap { E2E.frame(of: $0) }
+            guard frames.count == windows.count, frames.allSatisfy({ area.inset(by: -1).contains($0) }) else { return false }
+            for (index, a) in frames.enumerated() {
+                for b in frames[(index + 1)...] {
+                    let width = min(a.maxX, b.maxX) - max(a.x, b.x)
+                    let height = min(a.maxY, b.maxY) - max(a.y, b.y)
+                    if width > 1, height > 1 { return false }
+                }
+            }
+            let covered = frames.reduce(0) { $0 + $1.width * $1.height }
+            return abs(covered - area.width * area.height) <= 4 * (area.width + area.height)
+        }
+        if try await waitUntil(timeout: timeout, covers) { return }
+
+        let report = windows.map { "\($0): \(E2E.frame(of: $0).map { "\($0)" } ?? "nothing")" }
+        Issue.record("Windows do not cover \(area):\n\(report.joined(separator: "\n"))\n\(logTail())", sourceLocation: sourceLocation)
     }
 
     /// Waits until the window's frame stays the same for `period`, and returns that frame.

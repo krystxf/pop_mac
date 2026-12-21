@@ -104,6 +104,176 @@ struct TilingE2ETests {
         try await session.expectFrames([a: area.half(.up), b: area.half(.down)])
     }
 
+    /// A window that does not resize in time looks like one with a minimum size. Pop Mac asks again later.
+    @Test func aWindowOfABusyAppGetsItsTileLater() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        try await session.expectKeyWindow(b, bringForward: true)
+
+        try session.app.keepBusy(a, for: 2.5)
+        Keys.superPress(Keys.o)
+        try await session.expectFrames([a: area.half(.up), b: area.half(.down)], timeout: .seconds(12))
+    }
+
+    /// A window that cannot be as narrow as its tile gets the width it needs, and its neighbor the rest.
+    @Test func aWindowWithAMinimumSizeGetsATileThatFits() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        try await session.expectFrames([a: area])
+        let width = (area.width * 0.625).rounded()
+        try session.app.setMinimumSize(of: a, width: width, height: 300)
+        let b = try session.app.open("B")
+        try await session.expectFrames([
+            a: Rect(area.x, area.y, width, area.height),
+            b: Rect(area.x + width, area.y, area.width - width, area.height),
+        ], timeout: .seconds(8))
+    }
+
+    @Test func aMinimizedWindowGetsItsTileBack() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+
+        try session.app.minimize(a)
+        try await session.expectFrames([b: area])
+        try session.app.restore(a)
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+    }
+
+    /// The fork of B and C goes when B leaves it. B still returns above C.
+    @Test func aMinimizedWindowOfThreeGetsItsTileBack() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        // C splits the tile of the focused window, which is B only if the test app is in front.
+        try await session.expectKeyWindow(b, bringForward: true)
+        let c = try session.app.open("C")
+        let right = area.half(.right)
+        try await session.expectFrames([a: area.half(.left), b: right.half(.up), c: right.half(.down)])
+
+        try session.app.minimize(b)
+        try await session.expectFrames([a: area.half(.left), c: right])
+        try session.app.restore(b)
+        try await session.expectFrames([a: area.half(.left), b: right.half(.up), c: right.half(.down)])
+    }
+
+    @Test func aHiddenAppGetsItsTilesBack() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+
+        try session.app.hide()
+        try await Task.sleep(for: .seconds(2))
+        try session.app.unhide()
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+    }
+
+    @Test func closingTheMiddleWindowOfThreeLeavesNoHole() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        // C splits the tile of the focused window, which is B only if the test app is in front.
+        try await session.expectKeyWindow(b, bringForward: true)
+        let c = try session.app.open("C")
+        let right = area.half(.right)
+        try await session.expectFrames([a: area.half(.left), b: right.half(.up), c: right.half(.down)])
+
+        try session.app.close(b)
+        try await session.expectFrames([a: area.half(.left), c: right])
+    }
+
+    /// Windows that open and close faster than they glide still end up covering the work area.
+    @Test func windowsThatOpenAndCloseInARushCoverTheWorkArea() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        var windows = try ["A", "B", "C", "D", "E"].map { try session.app.open($0) }
+        try await session.expectCover(of: windows, in: area)
+
+        try session.app.close(windows.remove(at: 1))
+        try session.app.close(windows.remove(at: 2))
+        let f = try session.app.open("F")
+        windows.append(f)
+        try await session.expectCover(of: windows, in: area)
+
+        try session.app.minimize(windows[0])
+        try session.app.close(windows[2])
+        windows.remove(at: 2)
+        try session.app.restore(windows[0])
+        try await session.expectCover(of: windows, in: area)
+
+        try session.app.hide()
+        try await Task.sleep(for: .milliseconds(600))
+        try session.app.unhide()
+        try await session.expectCover(of: windows, in: area)
+    }
+
+    @Test func maximizeFillsTheWorkAreaAndGoesBack() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        try await session.expectKeyWindow(b, bringForward: true)
+
+        Keys.superPress(Keys.m)
+        try await session.expectFrames([a: area.half(.left), b: area])
+        try await session.expectKeyWindow(b, bringForward: true)
+        Keys.superPress(Keys.m)
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+    }
+
+    @Test func superShiftArrowMovesTheWindowAcross() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        // C splits the tile of the focused window, which is B only if the test app is in front.
+        try await session.expectKeyWindow(b, bringForward: true)
+        let c = try session.app.open("C")
+        let right = area.half(.right)
+        try await session.expectFrames([a: area.half(.left), b: right.half(.up), c: right.half(.down)])
+        try await session.expectKeyWindow(c, bringForward: true)
+
+        Keys.superPress(Keys.left, shift: true)
+        try await session.expectCover(of: [a, b, c], in: area)
+        // C is on the left side now, and B has the right side to itself.
+        try await session.expectFrames([b: right])
+        Keys.superPress(Keys.right, shift: true)
+        try await session.expectCover(of: [a, b, c], in: area)
+        try await session.expectFrames([a: area.half(.left)])
+    }
+
     @Test func aWindowAboveTheOthersFloats() async throws {
         let session = try Session()
         defer { session.close() }

@@ -43,6 +43,16 @@ struct TileKeeperTests {
         #expect(checks.check(tile, tile: tile) == .inPlace)
     }
 
+    @Test func onlyAWindowThatNeverTookItsTileMayHaveBeenSlow() {
+        let checks = Checks()
+        _ = checks.check(old, tile: tile)
+        _ = checks.check(old, tile: tile)
+        #expect(checks.check(old, tile: tile) == .keepsOwnSize)
+        #expect(checks.keeper.neverTookTile(7, tile: tile))
+        // The emulator took its tile before it shrank, so its size is its own.
+        #expect(!emulatorChecks().keeper.neverTookTile(7, tile: tile))
+    }
+
     /// A keeper that saw the emulator take `tile` and shrink to `fitted` twice.
     func emulatorChecks() -> Checks {
         let checks = Checks()

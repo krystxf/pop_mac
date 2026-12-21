@@ -37,7 +37,7 @@ enum AX {
     ///
     /// While the app is stalled, the call does not run, and the result is `.cannotComplete`,
     /// as from a call that timed out.
-    private static func call(_ element: AXUIElement, _ body: () -> AXError) -> AXError {
+    private static func call(_ element: AXUIElement, _ what: String, _ body: () -> AXError) -> AXError {
         var elementPID: pid_t = 0
         guard AXUIElementGetPid(element, &elementPID) == .success else { return body() }
         let pid = elementPID
@@ -49,7 +49,7 @@ enum AX {
         let end = ProcessInfo.processInfo.systemUptime
         // Pop Mac does nothing else while the main thread waits, so a long wait is worth a note.
         if end - start > 0.1, Thread.isMainThread {
-            Log.debug("app \(pid) took \(Int((end - start) * 1000)) ms to answer on the main thread")
+            Log.debug("app \(pid) took \(Int((end - start) * 1000)) ms to answer on the main thread: \(what)")
         }
         // An app that is gone fails at once with the same error. Only a wait is a stall.
         if error == .cannotComplete, end - start >= Double(timeout) * 0.9 {
@@ -71,7 +71,7 @@ enum AX {
     /// Reads an attribute, and tells an app that is silent from a missing value.
     static func ask<T>(_ element: AXUIElement, _ attribute: String) -> Answer<T> {
         var value: CFTypeRef?
-        switch call(element, { AXUIElementCopyAttributeValue(element, attribute as CFString, &value) }) {
+        switch call(element, attribute, { AXUIElementCopyAttributeValue(element, attribute as CFString, &value) }) {
         case .success: return (value as? T).map(Answer.value) ?? .none
         case .cannotComplete: return .silent
         default: return .none
@@ -81,7 +81,7 @@ enum AX {
     /// Asks whether an attribute can be set.
     static func askSettable(_ element: AXUIElement, _ attribute: String) -> Answer<Bool> {
         var settable: DarwinBoolean = false
-        switch call(element, { AXUIElementIsAttributeSettable(element, attribute as CFString, &settable) }) {
+        switch call(element, "settable \(attribute)", { AXUIElementIsAttributeSettable(element, attribute as CFString, &settable) }) {
         case .success: return .value(settable.boolValue)
         case .cannotComplete: return .silent
         default: return .none
@@ -90,7 +90,7 @@ enum AX {
 
     private static func copy(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
         var value: CFTypeRef?
-        guard call(element, { AXUIElementCopyAttributeValue(element, attribute as CFString, &value) }) == .success else { return nil }
+        guard call(element, attribute, { AXUIElementCopyAttributeValue(element, attribute as CFString, &value) }) == .success else { return nil }
         return value
     }
 
@@ -112,17 +112,17 @@ enum AX {
 
     @discardableResult
     static func set(_ element: AXUIElement, _ attribute: String, _ value: CFTypeRef) -> Bool {
-        call(element) { AXUIElementSetAttributeValue(element, attribute as CFString, value) } == .success
+        call(element, "set \(attribute)") { AXUIElementSetAttributeValue(element, attribute as CFString, value) } == .success
     }
 
     /// Does what the element offers, such as a raise or a press.
     static func perform(_ element: AXUIElement, _ action: String) {
-        _ = call(element) { AXUIElementPerformAction(element, action as CFString) }
+        _ = call(element, action) { AXUIElementPerformAction(element, action as CFString) }
     }
 
     static func windowID(_ element: AXUIElement) -> CGWindowID? {
         var id: CGWindowID = 0
-        return call(element) { _AXUIElementGetWindow(element, &id) } == .success && id != 0 ? id : nil
+        return call(element, "window number") { _AXUIElementGetWindow(element, &id) } == .success && id != 0 ? id : nil
     }
 
     static func position(_ element: AXUIElement) -> CGPoint? {

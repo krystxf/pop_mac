@@ -124,7 +124,7 @@ public struct Rect: Equatable, Hashable, Codable, CustomStringConvertible {
     public var description: String { "Rect(\(x), \(y), \(width), \(height))" }
 }
 
-public struct Size: Equatable, Hashable, Codable {
+public struct Size: Equatable, Hashable, Codable, Sendable {
     public var width: Double
     public var height: Double
 
