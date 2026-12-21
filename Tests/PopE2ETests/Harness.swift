@@ -78,8 +78,9 @@ final class TestApp {
         try process.run()
     }
 
-    func open(_ title: String) throws -> TestWindow {
-        let answer = try send("open \(title)")
+    /// Opens a window. A floating window stays above the other windows, like a picture-in-picture window.
+    func open(_ title: String, floating: Bool = false) throws -> TestWindow {
+        let answer = try send("open \(title)" + (floating ? " floating" : ""))
         return try TestWindow(id: #require(CGWindowID(answer)), title: title)
     }
 

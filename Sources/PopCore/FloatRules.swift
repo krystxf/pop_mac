@@ -52,8 +52,8 @@ public enum FloatRules {
         // Keka's window has a fixed size.
         FloatRule(app: "^com\\.aone\\.keka$"),
         // The Google Meet web app floats beside your work. A browser window on a Meet
-        // tab tiles. Meet's picture-in-picture window is not a standard window, so it
-        // floats without a rule.
+        // tab tiles. Meet's picture-in-picture window stays above the other windows,
+        // so it floats without a rule, like every such window.
         FloatRule(app: "^Google Meet$"),
     ]
 

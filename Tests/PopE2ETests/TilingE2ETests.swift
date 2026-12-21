@@ -109,6 +109,22 @@ struct TilingE2ETests {
         try await session.expectFrames([a: area.half(.up), b: area.half(.down)])
     }
 
+    @Test func aWindowAboveTheOthersFloats() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        try await session.expectFrames([a: area])
+
+        // Like the picture-in-picture window of a video call: a standard window that can
+        // resize, but that its app keeps above the others.
+        let pip = try session.app.open("PiP", floating: true)
+        let frame = try #require(await session.expectSteadyFrame(of: pip, for: .seconds(1)))
+        #expect(frame.width < area.width / 2, "The floating window was tiled: \(frame)")
+        try await session.expectFrames([a: area])
+    }
+
     @Test func aWindowThatLeavesItsTileGoesBack() async throws {
         let session = try Session()
         defer { session.close() }

@@ -50,6 +50,7 @@ If the file has an error, the menu bar icon shows a warning, and Pop Mac keeps t
   - Built-in rules float the Google Meet web app and Keka, whose window has a fixed size.
     They come after your rules, so `{ "app": "Keka", "disabled": true }` makes Keka tile.
   - A browser window on a Meet call tiles. Meet's picture-in-picture window always floats.
+  - A window that its app keeps above the other windows always floats, such as a picture-in-picture window.
   - Rules follow window titles: a window floats when its title starts to match a rule, and tiles again when it stops matching.
 - The selected stack tab uses the system accent color. Before macOS 26, so do tile mode, drop previews, and the active hint.
 - `overlayBorderRadius` rounds the highlights of windows whose own corner radius Pop Mac cannot read.

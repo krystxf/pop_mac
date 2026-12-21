@@ -87,6 +87,17 @@ enum Displays {
         return frame(in: entry)
     }
 
+    /// True if the window is on the level of normal windows, and not one that floats above them,
+    /// such as a picture-in-picture window or a window that its app keeps on top.
+    ///
+    /// Nil if the window server does not know the window yet, as right after the window opened.
+    static func isNormalLevel(_ id: CGWindowID) -> Bool? {
+        guard let entry = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
+              let layer = entry[kCGWindowLayer as String] as? Int
+        else { return nil }
+        return layer == 0
+    }
+
     /// A window as the window server lists it.
     struct OnScreenWindow {
         let id: CGWindowID

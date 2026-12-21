@@ -4,7 +4,8 @@ import AppKit
 //
 // It reads one command per line on stdin and answers with one line on stdout:
 //
-//     open <title>             opens a window and answers its window number
+//     open <title> [floating]  opens a window and answers its window number. A floating window
+//                              stays above the other windows, like a picture-in-picture window
 //     close <title>            closes a window
 //     focus <title>            makes the app active and the window key
 //     key                      answers the title of the key window, or "-"
@@ -43,6 +44,7 @@ final class TestApp {
             )
             window.isReleasedWhenClosed = false
             window.title = title
+            if words.count > 2, words[2] == "floating" { window.level = .floating }
             windows[title] = window
             NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.scheduleRefit(title) }

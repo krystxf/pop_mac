@@ -561,6 +561,13 @@ final class WindowManager {
                 continue
             }
             pendingChecks.removeValue(forKey: id)
+            if Displays.isNormalLevel(id) == false {
+                // The window went above the others after it got its tile, or its level was not
+                // known yet then. It floats, back at its frame from before.
+                Log.debug("window \(id) stays above the other windows; floating it")
+                autoTiler.detachWindow(id)
+                continue
+            }
             if window.isFullscreen {
                 // Native full screen moves the window to its own Space.
                 detachQuietly(id)
@@ -908,6 +915,10 @@ final class WindowManager {
         // The checks that need no answer from the window's app come first.
         guard let window = windows[id], !floating.contains(id), !window.isHidden,
               window.isStandard, !window.isMinimized, !window.isFullscreen else { return false }
+        // A window that its app keeps above the others floats, like Meet's picture-in-picture window.
+        // The window server knows the level without a call to the app. A window that it does
+        // not know yet waits: it is looked at again a moment after it opened.
+        guard Displays.isNormalLevel(id) == true else { return false }
         if matchesFloatRule(window) {
             return forceTile.contains(id)
         }
