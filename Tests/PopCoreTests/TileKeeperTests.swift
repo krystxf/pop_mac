@@ -1,93 +1,179 @@
 @testable import PopCore
 import Testing
 
-struct OwnSizesTests {
+struct TileKeeperTests {
     /// The tile and the frame of an Android emulator with a Pixel 7 device.
     let tile = Rect(1126, 50, 475, 1274)
     let fitted = Rect(1126, 50, 474, 1082)
+    /// The frame of a window from before it got its tile, which lies in the tile.
+    let old = Rect(1200, 100, 300, 400)
+    /// A window that is wider than its tile.
+    let wide = Rect(1126, 50, 700, 1274)
 
-    // `#expect` cannot call a mutating method, so the answers are kept in constants first.
+    /// A keeper, with a clock that runs a second between two checks.
+    final class Checks {
+        var keeper = TileKeeper()
+        var now = 100.0
 
-    @Test func aWindowThatAnswersItsTileWithASmallerFrameKeepsIt() {
-        var sizes = OwnSizes()
-        // The emulator shrinks about half a second after Pop Mac sized it.
-        let kept = sizes.keeps(7, frame: fitted, tile: tile, sinceSet: 0.8)
-        #expect(kept)
-        #expect(sizes.isInPlace(7, frame: fitted, tile: tile))
+        func check(_ frame: Rect, tile: Rect, sinceSet: Double = 0.2, id: WindowID = 7) -> TileKeeper.Verdict {
+            now += 1
+            return keeper.check(id, frame: frame, tile: tile, sinceSet: sinceSet, now: now)
+        }
+    }
+
+    @Test func aWindowInItsTileIsInPlace() {
+        let checks = Checks()
+        #expect(checks.check(tile, tile: tile) == .inPlace)
         // Rounding moves the frame by a point.
-        #expect(sizes.isInPlace(7, frame: Rect(1126, 50, 475, 1083), tile: tile))
+        #expect(checks.check(Rect(1127, 50, 474, 1273), tile: tile) == .inPlace)
+    }
+
+    @Test func aWindowThatMissedItsTileGoesThereAgain() {
+        let checks = Checks()
+        #expect(checks.check(old, tile: tile) == .place)
+        #expect(checks.check(tile, tile: tile) == .inPlace)
+    }
+
+    @Test func aSlowWindowIsNotTakenForAWindowWithItsOwnSize() {
+        let checks = Checks()
+        // The app is busy, and the window is still at its old frame after two tries.
+        #expect(checks.check(old, tile: tile) == .place)
+        #expect(checks.check(old, tile: tile) == .place)
+        #expect(!checks.keeper.isInPlace(7, frame: old, tile: tile))
+        #expect(checks.check(tile, tile: tile) == .inPlace)
+    }
+
+    /// A keeper that saw the emulator take `tile` and shrink to `fitted` twice.
+    func emulatorChecks() -> Checks {
+        let checks = Checks()
+        _ = checks.check(tile, tile: tile)
+        _ = checks.check(fitted, tile: tile, sinceSet: 0.8)
+        _ = checks.check(tile, tile: tile)
+        _ = checks.check(fitted, tile: tile, sinceSet: 0.8)
+        return checks
+    }
+
+    @Test func aWindowThatTakesItsTileAndShrinksTwiceKeepsItsSize() {
+        let checks = Checks()
+        #expect(checks.check(tile, tile: tile) == .inPlace)
+        // The emulator shrinks about half a second after Pop Mac sized it.
+        // So does a window whose app restores its old frame, but that one takes its tile the second time.
+        #expect(checks.check(fitted, tile: tile, sinceSet: 0.8) == .place)
+        #expect(checks.check(tile, tile: tile) == .inPlace)
+        #expect(checks.check(fitted, tile: tile, sinceSet: 0.8) == .keepsOwnSize)
+        #expect(checks.check(fitted, tile: tile, sinceSet: 0.8) == .inPlace)
+        #expect(checks.keeper.isInPlace(7, frame: fitted, tile: tile))
+        #expect(checks.keeper.isInPlace(7, frame: Rect(1126, 50, 475, 1083), tile: tile))
         // Other windows are not affected.
-        #expect(!sizes.isInPlace(8, frame: fitted, tile: tile))
+        #expect(!checks.keeper.isInPlace(8, frame: fitted, tile: tile))
     }
 
-    @Test func aWindowInItsWholeTileKeepsNothing() {
-        var sizes = OwnSizes()
-        _ = sizes.keeps(7, frame: fitted, tile: tile, sinceSet: 0.8)
-        let kept = sizes.keeps(7, frame: tile, tile: tile, sinceSet: 0.8)
-        #expect(!kept)
-        #expect(!sizes.isInPlace(7, frame: fitted, tile: tile))
+    @Test func aWindowThatNeverTakesItsWholeTileKeepsItsSizeAfterThreeEqualAnswers() {
+        let checks = Checks()
+        // A terminal keeps whole rows and columns.
+        #expect(checks.check(fitted, tile: tile) == .place)
+        #expect(checks.check(fitted, tile: tile) == .place)
+        #expect(checks.check(fitted, tile: tile) == .keepsOwnSize)
+        #expect(checks.keeper.isInPlace(7, frame: fitted, tile: tile))
     }
 
-    @Test func aWindowThatLeavesItsTileSnapsBack() {
-        var sizes = OwnSizes()
-        let taller = sizes.keeps(7, frame: Rect(1126, 50, 475, 1400), tile: tile, sinceSet: 0.8)
-        #expect(!taller)
-        let partlyOutside = Rect(1000, 50, 474, 1082)
-        let outside = sizes.keeps(7, frame: partlyOutside, tile: tile, sinceSet: 0.8)
-        #expect(!outside)
-        #expect(!sizes.isInPlace(7, frame: partlyOutside, tile: tile))
+    @Test func aWindowBackInItsWholeTileKeepsNothing() {
+        let checks = emulatorChecks()
+        #expect(checks.check(tile, tile: tile) == .inPlace)
+        #expect(!checks.keeper.isInPlace(7, frame: fitted, tile: tile))
     }
 
-    @Test func aKeptWindowThatCrossesTheEdgeOfItsTileSnapsBack() {
-        var sizes = OwnSizes()
-        // Two points left of the tile still counts as inside it.
-        let atEdge = Rect(1124, 50, 474, 1082)
-        let kept = sizes.keeps(7, frame: atEdge, tile: tile, sinceSet: 0.8)
-        #expect(kept)
-        // Two more points are near the kept frame, but outside the tile.
-        let outside = Rect(1122, 50, 474, 1082)
-        let keptOutside = sizes.keeps(7, frame: outside, tile: tile, sinceSet: 0.8)
-        #expect(!keptOutside)
-        #expect(!sizes.isInPlace(7, frame: outside, tile: tile))
-        #expect(sizes.isInPlace(7, frame: atEdge, tile: tile))
-    }
-
-    @Test func aWindowThatShrinksLongAfterPopMacSizedItSnapsBack() {
-        var sizes = OwnSizes()
-        let kept = sizes.keeps(7, frame: fitted, tile: tile, sinceSet: OwnSizes.answerTime + 1)
-        #expect(!kept)
+    @Test func aWindowThatShrinksLongAfterPopMacSizedItGoesBackOnce() {
+        let checks = emulatorChecks()
+        _ = checks.check(tile, tile: tile)
+        #expect(checks.check(fitted, tile: tile, sinceSet: 60) == .place)
+        // It shrinks again right away, so it means it.
+        #expect(checks.check(fitted, tile: tile, sinceSet: 0.8) == .keepsOwnSize)
     }
 
     @Test func aWindowThatKeepsItsOwnSizeMayChangeItInTheSameTile() {
-        var sizes = OwnSizes()
-        _ = sizes.keeps(7, frame: fitted, tile: tile, sinceSet: 0.8)
+        let checks = emulatorChecks()
         // The device turns to landscape, long after Pop Mac sized the window.
         let landscape = Rect(1126, 50, 475, 240)
-        let kept = sizes.keeps(7, frame: landscape, tile: tile, sinceSet: 60)
-        #expect(kept)
-        #expect(sizes.isInPlace(7, frame: landscape, tile: tile))
-        #expect(!sizes.isInPlace(7, frame: fitted, tile: tile))
+        #expect(checks.check(landscape, tile: tile, sinceSet: 60) == .keepsOwnSize)
+        #expect(checks.keeper.isInPlace(7, frame: landscape, tile: tile))
+        #expect(!checks.keeper.isInPlace(7, frame: fitted, tile: tile))
     }
 
-    @Test func aNewTileNeedsANewAnswer() {
-        var sizes = OwnSizes()
-        _ = sizes.keeps(7, frame: fitted, tile: tile, sinceSet: 0.8)
+    @Test func aKeptWindowThatCrossesTheEdgeOfItsTileGoesBack() {
+        let checks = emulatorChecks()
+        // Two points left of the tile still counts as inside it.
+        let atEdge = Rect(1124, 50, 474, 1082)
+        #expect(checks.check(atEdge, tile: tile) == .inPlace)
+        // Two more points are outside the tile.
+        let outside = Rect(1122, 50, 474, 1082)
+        #expect(!checks.keeper.isInPlace(7, frame: outside, tile: tile))
+        #expect(checks.check(outside, tile: tile, sinceSet: 60) == .place)
+    }
+
+    @Test func aKnownWindowAnswersANewTileOnce() {
+        let checks = emulatorChecks()
         let wider = Rect(6, 50, 1595, 1274)
         // The window is still at its old frame, which the new tile does not keep.
-        #expect(!sizes.isInPlace(7, frame: fitted, tile: wider))
-
+        #expect(!checks.keeper.isInPlace(7, frame: fitted, tile: wider))
+        #expect(checks.check(wider, tile: wider) == .inPlace)
         let fittedInWider = Rect(6, 50, 560, 1274)
-        let late = sizes.keeps(7, frame: fittedInWider, tile: wider, sinceSet: 60)
-        #expect(!late)
-        let answer = sizes.keeps(7, frame: fittedInWider, tile: wider, sinceSet: 0.8)
-        #expect(answer)
-        #expect(sizes.isInPlace(7, frame: fittedInWider, tile: wider))
+        #expect(checks.check(fittedInWider, tile: wider, sinceSet: 0.8) == .keepsOwnSize)
+        #expect(checks.keeper.isInPlace(7, frame: fittedInWider, tile: wider))
+    }
+
+    @Test func aWindowThatStaysLargerThanItsTileRefusesIt() {
+        let checks = Checks()
+        #expect(checks.check(wide, tile: tile) == .place)
+        #expect(checks.check(wide, tile: tile) == .refuses)
+        // It stays there while its tile stays the same.
+        #expect(checks.keeper.isInPlace(7, frame: wide, tile: tile))
+        #expect(checks.check(wide, tile: tile) == .inPlace)
+    }
+
+    @Test func aWindowThatTookItsTileBeforeHasNoMinimumAboveIt() {
+        let checks = Checks()
+        _ = checks.check(tile, tile: tile)
+        // Something makes the window wider, twice. The tile is not too small for the window.
+        #expect(checks.check(wide, tile: tile, sinceSet: 60) == .place)
+        #expect(checks.check(wide, tile: tile) == .place)
+    }
+
+    @Test func aWindowThatLeavesItsTileAgainAndAgainStaysWhereItIs() {
+        let checks = Checks()
+        _ = checks.check(tile, tile: tile)
+        for step in 0 ..< TileKeeper.maxAttempts {
+            // A new frame every time, so no answer repeats.
+            #expect(checks.check(Rect(900 - Double(step) * 10, 50, 475, 1274), tile: tile) == .place)
+        }
+        let last = Rect(800, 50, 475, 1274)
+        #expect(checks.check(last, tile: tile) == .givesUp)
+        #expect(checks.keeper.isInPlace(7, frame: last, tile: tile))
+    }
+
+    @Test func triesFromLongAgoDoNotCount() {
+        let checks = Checks()
+        _ = checks.check(tile, tile: tile)
+        for step in 0 ..< TileKeeper.maxAttempts {
+            #expect(checks.check(Rect(900 - Double(step) * 10, 50, 475, 1274), tile: tile, sinceSet: 60) == .place)
+        }
+        checks.now += 60
+        #expect(checks.check(Rect(800, 50, 475, 1274), tile: tile, sinceSet: 60) == .place)
+    }
+
+    @Test func eachTryWaitsLongerForTheWindow() {
+        let checks = Checks()
+        let first = checks.keeper.settleTime(7, tile: tile)
+        _ = checks.check(old, tile: tile)
+        let second = checks.keeper.settleTime(7, tile: tile)
+        #expect(second > first)
+        // A new tile starts over.
+        #expect(checks.keeper.settleTime(7, tile: Rect(0, 0, 100, 100)) == first)
     }
 
     @Test func forgettingAWindowDropsItsFrame() {
-        var sizes = OwnSizes()
-        _ = sizes.keeps(7, frame: fitted, tile: tile, sinceSet: 0.8)
-        sizes.forget(7)
-        #expect(!sizes.isInPlace(7, frame: fitted, tile: tile))
+        let checks = emulatorChecks()
+        checks.keeper.forget(7)
+        #expect(!checks.keeper.isInPlace(7, frame: fitted, tile: tile))
     }
 }

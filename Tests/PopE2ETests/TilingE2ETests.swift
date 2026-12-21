@@ -109,6 +109,27 @@ struct TilingE2ETests {
         try await session.expectFrames([a: area.half(.up), b: area.half(.down)])
     }
 
+    @Test func aWindowThatLeavesItsTileGoesBack() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        let right = area.half(.right)
+        try await session.expectFrames([a: area.half(.left), b: right])
+
+        // Many apps restore a window's old frame a moment after they opened the window.
+        // Pop Mac used to take such a change for an echo of its own move, and left the window there.
+        try session.app.move(b, to: Rect(right.x + 40, right.y + 40, 300, 200))
+        try await session.expectFrames([a: area.half(.left), b: right])
+
+        // Later, and partly outside the tile.
+        try await Task.sleep(for: .seconds(1))
+        try session.app.move(b, to: Rect(area.x + 50, area.y + 50, 400, 300))
+        try await session.expectFrames([a: area.half(.left), b: right])
+    }
+
     @Test func aWindowWithAFixedAspectRatioKeepsItsSizeInItsTile() async throws {
         let session = try Session()
         defer { session.close() }
