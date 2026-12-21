@@ -36,8 +36,8 @@ final class ManagedWindow {
 
     var appName: String { app.localizedName ?? "" }
     var bundleID: String { app.bundleIdentifier ?? "" }
-    /// An app reports every change of a title, so the title is kept for longer than the rest.
-    var title: String { answer(kAXTitleAttribute, lifetime: 60) { AX.ask(element, kAXTitleAttribute) } ?? "" }
+    /// An app reports every change of a title, so the title is kept for much longer than the rest.
+    var title: String { answer(kAXTitleAttribute, lifetime: 600) { AX.ask(element, kAXTitleAttribute) } ?? "" }
     var subrole: String? { answer(kAXSubroleAttribute) { AX.ask(element, kAXSubroleAttribute) } }
     var frame: Rect? { AX.frame(element) }
     var isMinimized: Bool { answer(kAXMinimizedAttribute) { AX.ask(element, kAXMinimizedAttribute) } ?? false }
@@ -84,6 +84,11 @@ final class ManagedWindow {
         for key in answers.keys {
             answers[key]?.time = -.infinity
         }
+    }
+
+    /// Records a title that the app gave off the main thread.
+    func noteTitle(_ title: String) {
+        answers[kAXTitleAttribute] = (title, ProcessInfo.processInfo.systemUptime)
     }
 
     /// Makes the next read of the title ask the app again.

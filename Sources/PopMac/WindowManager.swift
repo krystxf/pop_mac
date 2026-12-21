@@ -125,6 +125,9 @@ final class WindowManager {
     private var offscreenStrikes: [WindowID: Int] = [:]
     /// How many checks in a row found each tilable window on screen but untiled.
     private var untiledStrikes: [WindowID: Int] = [:]
+    /// Asks apps for changed titles, one at a time, so that the titles arrive in order.
+    private let titleQueue = DispatchQueue(label: "pop-mac.titles", qos: .utility)
+
     /// An Accessibility element as a dictionary key. Two elements for the same window are equal.
     private struct ElementKey: Hashable {
         let element: AXUIElement
@@ -513,7 +516,7 @@ final class WindowManager {
         // answer then. So is an app that just came to the front.
         switch event {
         case .windowMoved, .focusedWindowChanged: break
-        case .titleChanged: if let known { windows[known]?.expireTitle() }
+        case .titleChanged: break
         default: if let known { windows[known]?.expireAnswers() }
         }
 
@@ -574,9 +577,26 @@ final class WindowManager {
             }
 
         case .titleChanged:
-            // Only tab bars show titles. Most title changes are of other windows.
-            if let known, autoTiler?.findStack(known) != nil {
-                scheduleStacksRefresh()
+            // Only tab bars show titles. Most title changes are of other windows, which are asked
+            // for their titles when one is needed.
+            guard let known, let window = windows[known] else { break }
+            guard autoTiler?.findStack(known) != nil else {
+                window.expireTitle()
+                break
+            }
+            // A browser changes its title while it loads a page, when it is slow to answer. The
+            // tab bar shows the old title until the app said the new one, off the main thread.
+            nonisolated(unsafe) let element = window.element
+            titleQueue.async { [weak self] in
+                let answer: AX.Answer<String> = AX.ask(element, kAXTitleAttribute)
+                guard case let .value(title) = answer else { return }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, let window = self.windows[known] else { return }
+                        window.noteTitle(title)
+                        if self.autoTiler?.findStack(known) != nil { self.scheduleStacksRefresh() }
+                    }
+                }
             }
 
         case .appHidden:
