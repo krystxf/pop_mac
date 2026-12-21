@@ -125,6 +125,8 @@ final class WindowManager {
     private var offscreenStrikes: [WindowID: Int] = [:]
     /// How many checks in a row found each tilable window on screen but untiled.
     private var untiledStrikes: [WindowID: Int] = [:]
+    /// Counts the title changes of each window.
+    private var titleGenerations: [WindowID: Int] = [:]
     /// Asks apps for changed titles, one at a time, so that the titles arrive in order.
     private let titleQueue = DispatchQueue(label: "pop-mac.titles", qos: .utility)
 
@@ -584,6 +586,9 @@ final class WindowManager {
             // Only tab bars show titles. Most title changes are of other windows, which are asked
             // for their titles when one is needed.
             guard let known, let window = windows[known] else { break }
+            // An answer about an older title is not used.
+            let generation = (titleGenerations[known] ?? 0) + 1
+            titleGenerations[known] = generation
             guard autoTiler?.findStack(known) != nil else {
                 window.expireTitle()
                 break
@@ -597,7 +602,9 @@ final class WindowManager {
                     MainActor.assumeIsolated {
                         guard let self, let window = self.windows[known] else { return }
                         // Without an answer, the title is asked for again when it is next shown.
-                        guard case let .value(title) = answer else { return window.expireTitle() }
+                        guard case let .value(title) = answer, self.titleGenerations[known] == generation else {
+                            return window.expireTitle()
+                        }
                         window.noteTitle(title)
                         if self.autoTiler?.findStack(known) != nil { self.scheduleStacksRefresh() }
                     }
@@ -910,11 +917,13 @@ final class WindowManager {
             Log.debug("window \(id) stays at \(frame), not in its tile \(tile)")
             // A window at its known minimum is as small as it gets: its tile has no room for it,
             // as when two windows side by side both need more than their half. It is left alone.
-            // Every side that is off the tile must be at its minimum, and one side larger than the tile.
+            // The window must be at its tile's corner, every side that is off the tile at its
+            // minimum, and one side larger than the tile.
             let atMinimum = minimumSizes[id].map { minimum in
                 let width = abs(frame.width - tile.width) <= 2 || (minimum.width > 0 && abs(minimum.width - frame.width) <= 2)
                 let height = abs(frame.height - tile.height) <= 2 || (minimum.height > 0 && abs(minimum.height - frame.height) <= 2)
-                return width && height && (frame.width > tile.width + 2 || frame.height > tile.height + 2)
+                let atOrigin = abs(frame.x - tile.x) <= 2 && abs(frame.y - tile.y) <= 2
+                return atOrigin && width && height && (frame.width > tile.width + 2 || frame.height > tile.height + 2)
             } ?? false
             if !atMinimum { scheduleSecondLook(id, tile: tile) }
         case .givesUp:
@@ -1083,6 +1092,7 @@ final class WindowManager {
         lookedAgain.removeValue(forKey: id)
         probedMinimums.removeValue(forKey: id)
         beforeTile.removeValue(forKey: id)
+        titleGenerations.removeValue(forKey: id)
         askedForFrame.remove(id)
         checkAfterAnswer.remove(id)
         levels.removeValue(forKey: id)
