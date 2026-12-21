@@ -59,7 +59,7 @@ public struct TileKeeper {
         case place
         /// The window now keeps a smaller frame of its own inside the tile.
         case keepsOwnSize
-        /// The window never took the tile, and answers every try with the same frame outside it.
+        /// The window answers every try with the same frame outside the tile.
         /// A side that is longer than the tile's is the window's minimum.
         case refuses
         /// The window left the tile too often. It stays where it is until its tile changes.
@@ -105,7 +105,8 @@ public struct TileKeeper {
             if entry.reached { ownSizers.insert(id) }
             return keep()
         }
-        if !fits, !entry.reached, repeats >= 1 {
+        // A window that took the tile before needs one more: its minimum grew, as when a sidebar opens.
+        if !fits, repeats >= (entry.reached ? 2 : 1) {
             entry.kept = frame
             entry.keepsOwnSize = false
             return .refuses
@@ -144,7 +145,12 @@ public struct TileKeeper {
         tile.inset(by: -tolerance).contains(frame)
     }
 
-    /// Forgets the window, which closed or left the tree.
+    /// Forgets what the window did in its tile, after it left the tree.
+    public mutating func leftTile(_ id: WindowID) {
+        entries.removeValue(forKey: id)
+    }
+
+    /// Forgets the window, which closed.
     public mutating func forget(_ id: WindowID) {
         entries.removeValue(forKey: id)
         ownSizers.remove(id)

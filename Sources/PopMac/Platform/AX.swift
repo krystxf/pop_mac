@@ -151,11 +151,20 @@ enum AX {
     ///
     /// The size is set twice, because macOS clamps a window to its current display
     /// while it moves.
+    ///
+    /// macOS also does not shrink a window all the way while its bottom edge is far below the
+    /// screen: a window of 3840 x 2130 at y 1095 on a display of 2160 points takes a height of
+    /// 1128 instead of 1065, however often it is asked. Such a window moves up first, so that
+    /// its bottom edge is where it belongs, and shrinks there.
     static func setFrame(_ element: AXUIElement, _ rect: Rect) {
         let size = CGSize(width: rect.width, height: rect.height)
         setSize(element, size)
         setPosition(element, CGPoint(x: rect.x, y: rect.y))
         setSize(element, size)
+        guard let actual = self.size(element), Double(actual.height) > rect.height + 1 else { return }
+        setPosition(element, CGPoint(x: rect.x, y: rect.y - (Double(actual.height) - rect.height)))
+        setSize(element, size)
+        setPosition(element, CGPoint(x: rect.x, y: rect.y))
     }
 
     static func frame(_ element: AXUIElement) -> Rect? {

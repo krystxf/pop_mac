@@ -131,11 +131,22 @@ struct TileKeeperTests {
         #expect(checks.check(wide, tile: tile) == .inPlace)
     }
 
-    @Test func aWindowThatTookItsTileBeforeHasNoMinimumAboveIt() {
+    @Test func aWindowThatTookItsTileBeforeNeedsOneMoreAnswerToRefuseIt() {
         let checks = Checks()
         _ = checks.check(tile, tile: tile)
-        // Something makes the window wider, twice. The tile is not too small for the window.
+        // A sidebar opens, and the window's minimum grows.
         #expect(checks.check(wide, tile: tile, sinceSet: 60) == .place)
+        #expect(checks.check(wide, tile: tile) == .place)
+        #expect(checks.check(wide, tile: tile) == .refuses)
+    }
+
+    @Test func aWindowThatLeftTheTreeStartsOverInTheSameTile() {
+        let checks = Checks()
+        _ = checks.check(wide, tile: tile)
+        _ = checks.check(wide, tile: tile)
+        #expect(checks.keeper.isInPlace(7, frame: wide, tile: tile))
+        checks.keeper.leftTile(7)
+        #expect(!checks.keeper.isInPlace(7, frame: wide, tile: tile))
         #expect(checks.check(wide, tile: tile) == .place)
     }
 

@@ -58,8 +58,8 @@ final class WindowManager {
     private var pendingChecks: [WindowID: (noticed: Date, due: Date)] = [:]
     /// When the next look at `pendingChecks` runs.
     private var checkWake: Date?
-    /// When a window last changed its frame while the mouse button was down.
-    private var lastMouseChange = Date.distantPast
+    /// When the checks last had to wait, for example for the mouse button. In seconds since the system started.
+    private var lastHeld = -TimeInterval.infinity
     /// The smallest size each window accepted, learned when it refused a smaller tile.
     private var minimumSizes: [WindowID: Size] = [:]
     /// Knows the windows that do not take their tile: they keep a size of their own, such as
@@ -412,7 +412,7 @@ final class WindowManager {
             // Mouse drags are handled at mouse-up. Any other change is compared with the tile.
             // Most events are echoes of Pop Mac's own move, and find the window in place.
             if isMouseDown {
-                lastMouseChange = Date()
+                lastHeld = ProcessInfo.processInfo.systemUptime
             } else if let known, autoTiler?.isAttached(known) == true {
                 scheduleCheck(known, after: 0.3)
             }
@@ -529,10 +529,12 @@ final class WindowManager {
         let now = Date()
         // The frames are wrong while a Space switch settles, and a window that the mouse holds
         // is not in its tile on purpose. The checks wait, and nothing is lost.
-        let wait = spaceSwitches.remaining(at: ProcessInfo.processInfo.systemUptime)
-        // Right after the button went up, the drop of a dragged window may not be known yet.
-        let held = isMouseDown || now.timeIntervalSince(lastMouseChange) < 0.3 || stackDrag != nil || SpaceMover.isMoving
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let wait = spaceSwitches.remaining(at: uptime)
+        var held = isMouseDown || stackDrag != nil || SpaceMover.isMoving
             || mouse?.isBusy(generation: spaceSwitches.generation) == true
+        // Right after the button went up, the drop of a dragged window may not be known yet.
+        if held { lastHeld = uptime } else { held = uptime - lastHeld < 0.3 }
         if wait > 0 || held {
             let later = now.addingTimeInterval(wait > 0 ? wait + 0.05 : 0.2)
             for (id, entry) in pendingChecks where entry.due < later {
@@ -991,6 +993,7 @@ final class WindowManager {
     /// Returns a window to its pre-tiling frame, unless it is re-attached in the same turn.
     private func onTileDetach(_ id: WindowID) {
         maximized.removeValue(forKey: id)
+        keeper.leftTile(id)
         guard let rect = prevRect.removeValue(forKey: id) else { return }
         pendingRestore[id] = rect
         guard !restoreScheduled else { return }

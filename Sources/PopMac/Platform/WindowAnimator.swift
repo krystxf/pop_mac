@@ -144,14 +144,25 @@ final class WindowAnimator: @unchecked Sendable {
     }
 
     /// Sets only what changed since the last step. Returns how long the resize took, if there was one.
+    ///
+    /// A window that moves down takes its size first. Moved first, its bottom edge would be
+    /// below the screen for a moment, and macOS does not shrink a window all the way there.
     private func step(_ element: AXUIElement, from: Rect, to: Rect) -> Double? {
-        if to.x != from.x || to.y != from.y {
+        let moves = to.x != from.x || to.y != from.y
+        let sizeFirst = to.y > from.y
+        if moves, !sizeFirst {
             AX.setPosition(element, CGPoint(x: to.x, y: to.y))
         }
-        guard to.size != from.size else { return nil }
-        let start = CACurrentMediaTime()
-        AX.setSize(element, CGSize(width: to.width, height: to.height))
-        return CACurrentMediaTime() - start
+        var time: Double?
+        if to.size != from.size {
+            let start = CACurrentMediaTime()
+            AX.setSize(element, CGSize(width: to.width, height: to.height))
+            time = CACurrentMediaTime() - start
+        }
+        if moves, sizeFirst {
+            AX.setPosition(element, CGPoint(x: to.x, y: to.y))
+        }
+        return time
     }
 
     /// The size that a window of a slow app keeps while it slides.
