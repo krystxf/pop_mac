@@ -88,8 +88,9 @@ final class WindowManager {
     var isSwitchingSpaces: Bool { spaceSwitches.isSwitching(at: ProcessInfo.processInfo.systemUptime) }
     /// True while the left mouse button is down.
     private var isMouseDown: Bool { NSEvent.pressedMouseButtons & 1 != 0 }
-    /// The tree that each minimized or hidden window left, as it was then.
-    private var minimizedTrees: [WindowID: SavedTree] = [:]
+    /// The tree that each window left without closing, as it was then: a window that was
+    /// minimized, hidden, made full screen, or moved to another Space.
+    private var leftTrees: [WindowID: SavedTree] = [:]
     /// The trees that each hidden app's windows left when it was hidden, and those windows.
     private var hiddenTrees: [pid_t: (trees: [SavedTree], windows: Set<WindowID>)] = [:]
     /// What a second look at a window checks.
@@ -515,7 +516,7 @@ final class WindowManager {
                 Log.debug("put the tree of \(tree.key) back as it was before app \(pid) was hidden")
                 for id in returning where autoTiler.isAttached(id) {
                     minimizedAttachments.removeValue(forKey: id)
-                    minimizedTrees.removeValue(forKey: id)
+                    leftTrees.removeValue(forKey: id)
                 }
             }
         }
@@ -568,6 +569,7 @@ final class WindowManager {
             }
             if autoTiler.workspace(of: closed.place) == actualKey(of: id), autoTiler.restore(id, to: closed.place) { return }
         }
+        if returnsToItsTree(id) { return }
         autoTiler.autoTile(id, ignoreFocus: false)
     }
 
@@ -866,7 +868,7 @@ final class WindowManager {
         maximized.removeValue(forKey: id)
         prevRect.removeValue(forKey: id)
         minimizedAttachments.removeValue(forKey: id)
-        minimizedTrees.removeValue(forKey: id)
+        leftTrees.removeValue(forKey: id)
     }
 
     func onFocused(_ window: ManagedWindow) {
@@ -923,22 +925,19 @@ final class WindowManager {
                 minimizedAttachments[id] = attachment
                 // The fork of the window goes when the window leaves it, unless it is the top one.
                 // The whole tree is kept too, to put the window back from.
-                minimizedTrees[id] = autoTiler.forest.snapshot().trees.first { $0.windows.contains(id) }
+                leftTrees[id] = autoTiler.forest.snapshot().trees.first { $0.windows.contains(id) }
                 autoTiler.detachWindow(id)
             }
         } else if !floating.contains(id), !autoTiler.isAttached(id), isTilable(id) {
             // Return to the old place, unless the window came back on another Space.
-            let tree = minimizedTrees.removeValue(forKey: id)
             if let attachment = minimizedAttachments.removeValue(forKey: id),
                autoTiler.workspace(of: attachment) == actualKey(of: id),
                autoTiler.restore(id, to: attachment)
             {
+                leftTrees.removeValue(forKey: id)
                 return
             }
-            if let tree, tree.key == actualKey(of: id), autoTiler.rebuild(tree, returning: [id], keep: { _ in true }) {
-                Log.debug("put the tree of \(tree.key) back as it was before window \(id) left it")
-                return
-            }
+            if returnsToItsTree(id) { return }
             autoTiler.autoTile(id)
         }
     }
@@ -1067,9 +1066,10 @@ final class WindowManager {
                         detachQuietly(id)
                         autoTiler.attachToWorkspace(id, key: actual)
                     }
-                } else if !floating.contains(id), isTilable(id), minimizedAttachments[id] == nil {
-                    autoTiler.autoTile(id, ignoreFocus: true)
-                }
+                } else if !floating.contains(id), isTilable(id), minimizedAttachments[id] == nil, !returnsToItsTree(id) { autoTiler.autoTile(
+                    id,
+                    ignoreFocus: true
+                ) }
             }
         }
 
@@ -1261,9 +1261,25 @@ final class WindowManager {
         scheduleHint()
     }
 
+    /// Puts the tree that a window left back as it was, with the window in its old place.
+    ///
+    /// False if the window left no tree, came back on another Space, or the tree changed meanwhile.
+    private func returnsToItsTree(_ id: WindowID) -> Bool {
+        guard let autoTiler, let tree = leftTrees.removeValue(forKey: id), tree.key == actualKey(of: id),
+              autoTiler.rebuild(tree, returning: [id], keep: { _ in true })
+        else { return false }
+        Log.debug("put the tree of \(tree.key) back as it was before window \(id) left it")
+        return true
+    }
+
     /// Detaches a window without moving it back to its pre-tiling frame.
+    ///
+    /// The window may return, as from full screen or another Space, so its tree is kept as it is now.
     func detachQuietly(_ id: WindowID) {
         let saved = prevRect[id]
+        if windows[id] != nil, let autoTiler, autoTiler.isAttached(id) {
+            leftTrees[id] = autoTiler.forest.snapshot().trees.first { $0.windows.contains(id) }
+        }
         autoTiler?.detachWindow(id)
         pendingRestore.removeValue(forKey: id)
         if let saved { prevRect[id] = saved }
