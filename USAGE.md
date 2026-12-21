@@ -36,7 +36,7 @@ The menu bar item turns tiling on or off, floats the focused window, and opens *
 | Shortcuts | The keys that Super and Primary stand for, and every shortcut |
 | Floating | Rules for windows that float instead of tile |
 
-Hold ⌥ while the menu is open to show **Copy Tiling Tree**, which copies the layout for bug reports.
+Hold ⌥ while the menu is open to show **Copy Diagnostics**, which copies the layout and what Pop Mac did in the last minutes, for bug reports. Use it right after something went wrong. It holds no window titles.
 
 ## Starting and updating
 

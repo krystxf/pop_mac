@@ -185,7 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("About Pop Mac", #selector(showAbout)))
 
         // Hold Option to show the debug item in place of About.
-        let debug = item("Copy Tiling Tree", #selector(copyTree))
+        let debug = item("Copy Diagnostics", #selector(copyDiagnostics))
         debug.isAlternate = true
         debug.keyEquivalentModifierMask = .option
         menu.addItem(debug)
@@ -258,10 +258,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func copyTree() {
+    /// Copies the layout and what Pop Mac did lately, for a bug report. Neither holds window titles.
+    @objc private func copyDiagnostics() {
         guard let manager else { return }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let system = ProcessInfo.processInfo.operatingSystemVersionString
+        let text = "Pop Mac \(version), macOS \(system)\n\n\(manager.dumpTree())\nLast messages:\n\(Log.recent)\n"
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(manager.dumpTree(), forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     @objc private func openAccessibility() {

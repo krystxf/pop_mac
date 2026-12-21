@@ -1031,6 +1031,7 @@ final class WindowManager {
     }
 
     private func onTileAttach(_ id: WindowID) {
+        Log.debug("window \(id) joins the tree")
         maximized.removeValue(forKey: id)
         if let rect = pendingRestore.removeValue(forKey: id) {
             prevRect[id] = rect
@@ -1041,6 +1042,7 @@ final class WindowManager {
 
     /// Returns a window to its pre-tiling frame, unless it is re-attached in the same turn.
     private func onTileDetach(_ id: WindowID) {
+        Log.debug("window \(id) leaves the tree")
         maximized.removeValue(forKey: id)
         keeper.leftTile(id)
         guard let rect = prevRect.removeValue(forKey: id) else { return }
