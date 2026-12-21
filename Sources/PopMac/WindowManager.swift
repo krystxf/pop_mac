@@ -865,7 +865,13 @@ final class WindowManager {
                 return true
             }
             Log.debug("window \(id) stays at \(frame), not in its tile \(tile)")
-            scheduleSecondLook(id, tile: tile)
+            // A window at its known minimum is as small as it gets: its tile has no room for it,
+            // as when two windows side by side both need more than their half. It is left alone.
+            let minimum = minimumSizes[id]
+            let atMinimum = minimum.map {
+                ($0.width > 0 && abs($0.width - frame.width) <= 2) || ($0.height > 0 && abs($0.height - frame.height) <= 2)
+            } ?? false
+            if !atMinimum { scheduleSecondLook(id, tile: tile) }
         case .givesUp:
             Log.info("window \(id) keeps leaving its tile; it stays at \(frame)")
         }
