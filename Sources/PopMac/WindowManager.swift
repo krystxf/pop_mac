@@ -1492,7 +1492,7 @@ final class WindowManager {
         maximized.removeValue(forKey: id)
         if let rect = pendingRestore.removeValue(forKey: id) {
             prevRect[id] = rect
-        } else if prevRect[id] == nil, let frame = windows[id]?.frame {
+        } else if prevRect[id] == nil, let frame = currentFrame(of: id) {
             prevRect[id] = frame
         }
     }
@@ -1636,6 +1636,12 @@ final class WindowManager {
         return FocusSelector.select(direction, from: rect, among: candidates)
     }
 
+    /// True if the window server shows a tiled window in its tile. Such a frame is the window's
+    /// real one, and no thumbnail of Mission Control, so its app need not be asked.
+    func isInItsTile(_ id: WindowID, frame: Rect) -> Bool {
+        autoTiler?.isAttached(id) == true && lastApplied[id]?.approximatelyEquals(frame, tolerance: 2) == true
+    }
+
     /// A window's frame, from the window server while the window is on screen.
     ///
     /// The window server answers at once. The window's app is asked only for a window that is
@@ -1711,7 +1717,7 @@ final class WindowManager {
         // In Mission Control and App Exposé, and while they close, the window server
         // reports the frame of the window's thumbnail. Wait for the real frame.
         // A window that the window server shows in its tile is not a thumbnail, and its app need not be asked.
-        let inTile = autoTiler?.isAttached(id) == true && lastApplied[id]?.approximatelyEquals(frame, tolerance: 2) == true
+        let inTile = isInItsTile(id, frame: frame)
         if !inTile, animator.target(of: id) == nil, let real = window.frame, !real.approximatelyEquals(frame, tolerance: 2) {
             retryHint()
             return false

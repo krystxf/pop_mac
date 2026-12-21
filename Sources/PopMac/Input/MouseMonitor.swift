@@ -174,8 +174,11 @@ final class MouseMonitor {
         for window in Displays.onScreenWindows() {
             guard let managed = manager.windows[window.id], window.frame.inset(by: -Self.grabMargin).contains(cursor) else { continue }
             // In Mission Control the window list shows thumbnails, not the real frames.
-            // Dragging a thumbnail is not a window drag.
-            guard let frame = managed.frame, frame.approximatelyEquals(window.frame, tolerance: 4) else { continue }
+            // Dragging a thumbnail is not a window drag. A window in its tile is no thumbnail,
+            // so its app, which may be busy, is not asked at every click.
+            if !manager.isInItsTile(window.id, frame: window.frame) {
+                guard let frame = managed.frame, frame.approximatelyEquals(window.frame, tolerance: 4) else { continue }
+            }
             result[window.id] = window.frame
         }
         return result
