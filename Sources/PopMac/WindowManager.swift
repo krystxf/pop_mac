@@ -139,6 +139,10 @@ final class WindowManager {
     private var scannedSpaces: Set<WorkspaceKey> = []
     /// Windows that were turned down because they are no standard windows, and until when that holds.
     private var notStandard: [WindowID: TimeInterval] = [:]
+    /// Windows on screen that their apps do not list as windows. They are no windows to the user.
+    private var unlisted: Set<WindowID> = []
+    /// Windows whose check came due while their app was being asked for their frame.
+    private var checkAfterAnswer: Set<WindowID> = []
     /// For the end-to-end tests: the only app whose windows Pop Mac manages.
     private let onlyPID = ProcessInfo.processInfo.environment["POP_MAC_ONLY_PID"].flatMap { pid_t($0) }
 
@@ -382,10 +386,14 @@ final class WindowManager {
         let window = ManagedWindow(id: id, element: element, app: observer.app, pid: observer.pid, appElement: observer.element)
         // Minimized windows report the dialog subrole until they are restored.
         guard window.isStandard || (window.role == kAXWindowRole && window.isMinimized) else {
-            notStandard[id] = ProcessInfo.processInfo.systemUptime + 30
+            // An app that did not answer said nothing about the window.
+            if window.role != nil, window.subrole != nil {
+                notStandard[id] = ProcessInfo.processInfo.systemUptime + 30
+            }
             return nil
         }
         notStandard.removeValue(forKey: id)
+        unlisted.remove(id)
 
         windows[id] = window
         AXUIElementSetMessagingTimeout(element, 1.0)
@@ -400,25 +408,35 @@ final class WindowManager {
     /// tracked, and was not turned down in the last half minute. The window server knows that
     /// without a call to any app, and most of the time there is no such app.
     private func registerAllWindows(onlyUnknown: Bool = false) {
-        var asked: Set<pid_t>?
-        var unknown: [Displays.OnScreenWindow] = []
-        let now = ProcessInfo.processInfo.systemUptime
-        if onlyUnknown {
-            notStandard = notStandard.filter { $0.value > now }
-            unknown = Displays.onScreenWindows().filter {
-                windows[$0.id] == nil && notStandard[$0.id] == nil && observers[$0.pid] != nil
+        guard onlyUnknown else {
+            for observer in observers.values {
+                for element in observer.windows() {
+                    register(element, observer)
+                }
             }
-            asked = Set(unknown.map(\.pid))
+            return
         }
-        for observer in observers.values where asked?.contains(observer.pid) ?? true {
-            for element in observer.windows() {
+        let now = ProcessInfo.processInfo.systemUptime
+        notStandard = notStandard.filter { $0.value > now }
+        let onScreen = Displays.onScreenWindows()
+        func isUnknown(_ window: Displays.OnScreenWindow) -> Bool {
+            windows[window.id] == nil && notStandard[window.id] == nil && !unlisted.contains(window.id)
+        }
+        let asked = Set(onScreen.filter { isUnknown($0) && observers[$0.pid] != nil }.map(\.pid))
+        guard !asked.isEmpty else { return }
+        // A window keeps its number for as long as it exists, on screen or not.
+        if let all = Displays.allWindowIDs() { unlisted.formIntersection(all) }
+        for pid in asked {
+            // An app that does not answer is asked again on a later turn.
+            guard let observer = observers[pid], let listed = observer.listedWindows() else { continue }
+            for element in listed {
                 register(element, observer)
             }
-        }
-        // Many apps keep windows on screen that they do not list, as clear overlays. Their apps
-        // were asked now, and are not asked again for these.
-        for window in unknown where windows[window.id] == nil {
-            notStandard[window.id] = now + 30
+            // Many apps keep windows on screen that they do not list, as Safari's status bar over
+            // a page. The app is not asked about them again.
+            for window in onScreen where window.pid == pid && isUnknown(window) {
+                unlisted.insert(window.id)
+            }
         }
     }
 
@@ -456,7 +474,9 @@ final class WindowManager {
               let pid = Processes.pid(of: app),
               let observer = observers[pid]
         else { return nil }
-        if let last = prevFocused[1], let window = windows[last], window.pid == pid, Displays.frontWindow(of: pid) == last {
+        if let last = prevFocused[1], let window = windows[last], window.pid == pid,
+           Displays.frontWindow(of: pid, skipping: unlisted) == last
+        {
             return window
         }
         guard let element = observer.focusedWindow() else { return nil }
@@ -775,7 +795,11 @@ final class WindowManager {
     /// Asks a window's app for its frame off the main thread, and judges the window by the answer.
     private func askForFrame(_ window: ManagedWindow, tile: Rect, noticed: Date) {
         let id = window.id
-        guard askedForFrame.insert(id).inserted else { return }
+        guard askedForFrame.insert(id).inserted else {
+            // The answer on its way is about the window as it was. It is checked again after it.
+            checkAfterAnswer.insert(id)
+            return
+        }
         let asked = Date()
         // Accessibility elements may be used from any thread.
         nonisolated(unsafe) let element = window.element
@@ -792,7 +816,9 @@ final class WindowManager {
 
     private func frameAnswered(_ id: WindowID, tile: Rect, noticed: Date, asked: Date, fullscreen: Bool, frame: Rect?) {
         askedForFrame.remove(id)
+        let again = checkAfterAnswer.remove(id) != nil
         guard let autoTiler, let window = windows[id], autoTiler.isAttached(id) else { return }
+        defer { if again, autoTiler.isAttached(id) { scheduleCheck(id, after: 0) } }
         if fullscreen {
             // Native full screen moves the window to its own Space.
             detachQuietly(id)
@@ -803,8 +829,11 @@ final class WindowManager {
         // The answer is about the window as it was when the app was asked. If Pop Mac moved the
         // window since, or the mouse took it, a later check judges it.
         let moved = lastApplied[id] != tile || animator.target(of: id) != nil || (lastSet[id] ?? .distantPast) > asked
-        let held = isMouseDown || stackDrag != nil || SpaceMover.isMoving || isSwitchingSpaces
+        let uptime = ProcessInfo.processInfo.systemUptime
+        var held = isMouseDown || stackDrag != nil || SpaceMover.isMoving || isSwitchingSpaces
             || mouse?.isBusy(generation: spaceSwitches.generation) == true
+        // Right after the button went up, the drop of a dragged window may not be known yet.
+        if held { lastHeld = uptime } else { held = uptime - lastHeld < 0.3 }
         guard !moved, !held, maximized[id] == nil else {
             if !moved { scheduleCheck(id, after: 0.2) }
             return
@@ -1004,6 +1033,7 @@ final class WindowManager {
         probedMinimums.removeValue(forKey: id)
         beforeTile.removeValue(forKey: id)
         askedForFrame.remove(id)
+        checkAfterAnswer.remove(id)
         levels.removeValue(forKey: id)
         pendingChecks.removeValue(forKey: id)
         floating.remove(id)

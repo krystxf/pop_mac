@@ -124,8 +124,10 @@ enum Displays {
     }
 
     /// The normal window of a process that is in front of its other windows on screen.
-    static func frontWindow(of pid: pid_t) -> CGWindowID? {
-        onScreenWindows().first { $0.pid == pid }?.id
+    ///
+    /// `skipping` holds windows that are no windows to the user, as the clear overlays of some apps.
+    static func frontWindow(of pid: pid_t, skipping: Set<CGWindowID> = []) -> CGWindowID? {
+        onScreenWindows().first { $0.pid == pid && !skipping.contains($0.id) }?.id
     }
 
     /// The ids of every normal window that is visible on screen, from front to back.
