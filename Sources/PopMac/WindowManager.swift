@@ -111,6 +111,10 @@ final class WindowManager {
     /// after two seconds and the last after eight more. A minimum gets one.
     private var lookedAgain: [WindowID: (tile: Rect, count: Int)] = [:]
     private var probedMinimums: [WindowID: Size] = [:]
+    /// The minimums that held when the window was asked for a smaller size again.
+    private var confirmedMinimums: [WindowID: Size] = [:]
+    /// The minimums from before a restart, of windows that are not tracked yet.
+    private var savedMinimums: [WindowID: SavedMinimum] = [:]
     /// Windows whose apps are being asked for their frames off the main thread.
     private var askedForFrame: Set<WindowID> = []
     /// The frame that each window had when it got its current tile.
@@ -399,6 +403,7 @@ final class WindowManager {
         }
         notStandard.removeValue(forKey: id)
         unlisted.remove(id)
+        restoreMinimum(of: window)
 
         windows[id] = window
         AXUIElementSetMessagingTimeout(element, 1.0)
@@ -964,7 +969,6 @@ final class WindowManager {
                 else { continue }
                 probedMinimums[id] = minimum
                 probeMinimum(window, minimum: minimum, refused: refused)
-                scheduleLayoutSave()
             }
         }
     }
@@ -1010,7 +1014,10 @@ final class WindowManager {
         if size.width > 0, taken.width < size.width - 2 { size.width = taken.width > refused.width + 2 ? taken.width : 0 }
         if size.height > 0, taken.height < size.height - 2 { size.height = taken.height > refused.height + 2 ? taken.height : 0 }
         guard size != minimum else {
-            // The window may have changed size for the question. It goes back to its tile.
+            // The minimum held, so it is saved. The window may have changed size for the
+            // question. It goes back to its tile.
+            confirmedMinimums[id] = minimum
+            scheduleLayoutSave()
             scheduleCheck(id, after: 0)
             return
         }
@@ -1083,6 +1090,7 @@ final class WindowManager {
         secondLooks.removeValue(forKey: id)
         lookedAgain.removeValue(forKey: id)
         probedMinimums.removeValue(forKey: id)
+        confirmedMinimums.removeValue(forKey: id)
         beforeTile.removeValue(forKey: id)
         askedForFrame.remove(id)
         checkAfterAnswer.remove(id)
@@ -1413,9 +1421,12 @@ final class WindowManager {
         tabbedApps.formUnion(saved?.tabbedApps ?? [])
         // A window keeps its minimum size over a restart of Pop Mac. Without it, the window would
         // overlap its neighbor again until Pop Mac saw that it does not shrink.
-        for minimum in saved?.minimums ?? [] where windows[minimum.window] != nil && minimumSizes[minimum.window] == nil {
-            minimumSizes[minimum.window] = minimum.size
-            probedMinimums[minimum.window] = minimum.size
+        // Windows on other Spaces are not tracked yet. They get theirs when they are.
+        for minimum in saved?.minimums ?? [] where savedMinimums[minimum.window] == nil {
+            savedMinimums[minimum.window] = minimum
+        }
+        for window in windows.values {
+            restoreMinimum(of: window)
         }
 
         // Rebuild the saved layout first, with its stacks. Then tile the other windows
@@ -1580,8 +1591,16 @@ final class WindowManager {
         layout.tabs = tabLabels.values.sorted { $0.window < $1.window }
         layout.tabbedApps = tabbedApps.sorted()
         // Only the minimums that held when the window was asked again: a busy app can fake one.
-        layout.minimums = minimumSizes.filter { probedMinimums[$0.key] == $0.value }
-            .map { SavedMinimum(window: $0.key, size: $0.value) }.sorted { $0.window < $1.window }
+        // Those of windows that were not seen since the start stay saved while the windows exist.
+        if let alive = Displays.allWindowIDs() {
+            savedMinimums = savedMinimums.filter { alive.contains($0.key) }
+        }
+        var minimums = savedMinimums
+        for (id, size) in confirmedMinimums where minimumSizes[id] == size {
+            guard let window = windows[id], !window.bundleID.isEmpty else { continue }
+            minimums[id] = SavedMinimum(window: id, size: size, app: window.bundleID)
+        }
+        layout.minimums = minimums.values.sorted { $0.window < $1.window }
         do {
             try layout.save()
         } catch {
@@ -2154,6 +2173,14 @@ extension WindowManager: @preconcurrency TilingEnvironment {
             window.setFrame(rect)
             done()
         }
+    }
+
+    /// Gives a window the minimum size that was saved for it before a restart of Pop Mac.
+    private func restoreMinimum(of window: ManagedWindow) {
+        guard let saved = savedMinimums.removeValue(forKey: window.id), saved.app == window.bundleID, minimumSizes[window.id] == nil else { return }
+        minimumSizes[window.id] = saved.size
+        probedMinimums[window.id] = saved.size
+        confirmedMinimums[window.id] = saved.size
     }
 
     /// Records the size a window kept instead of a smaller target. Returns true if it is new.

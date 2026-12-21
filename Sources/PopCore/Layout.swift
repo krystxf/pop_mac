@@ -40,10 +40,14 @@ public struct SavedLayout: Codable, Equatable {
 public struct SavedMinimum: Codable, Equatable {
     public var window: WindowID
     public var size: Size
+    /// The bundle identifier of the window's app. After a restart of the Mac, another app's
+    /// window can have the same number. A minimum without an app is not used.
+    public var app: String?
 
-    public init(window: WindowID, size: Size) {
+    public init(window: WindowID, size: Size, app: String?) {
         self.window = window
         self.size = size
+        self.app = app
     }
 }
 

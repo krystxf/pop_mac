@@ -489,13 +489,19 @@ struct AutoTilerTests {
     }
 
     @Test func savedLayoutKeepsMinimumSizes() throws {
-        let saved = SavedLayout(trees: [], minimums: [SavedMinimum(window: 7, size: Size(width: 900, height: 0))])
+        let saved = SavedLayout(trees: [], minimums: [SavedMinimum(window: 7, size: Size(width: 900, height: 0), app: "com.example.editor")])
         let decoded = try JSONDecoder().decode(SavedLayout.self, from: JSONEncoder().encode(saved))
         #expect(decoded == saved)
 
         // A layout from before minimum sizes were saved has none.
         let old = try JSONDecoder().decode(SavedLayout.self, from: Data(#"{"trees":[]}"#.utf8))
         #expect(old.minimums == nil)
+
+        // A minimum without its app still loads, so the rest of the layout is not lost.
+        let noApp = try JSONDecoder().decode(
+            SavedLayout.self, from: Data(#"{"trees":[],"minimums":[{"window":7,"size":{"width":900,"height":0}}]}"#.utf8)
+        )
+        #expect(noApp.minimums == [SavedMinimum(window: 7, size: Size(width: 900, height: 0), app: nil)])
     }
 
     @Test func savedLayoutSkipsWindowsThatAreGone() {
