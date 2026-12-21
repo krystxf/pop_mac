@@ -125,6 +125,11 @@ final class WindowManager {
     private var offscreenStrikes: [WindowID: Int] = [:]
     /// How many checks in a row found each tilable window on screen but untiled.
     private var untiledStrikes: [WindowID: Int] = [:]
+    /// Counts the title changes of each window.
+    private var titleGenerations: [WindowID: Int] = [:]
+    /// Asks apps for changed titles, one at a time, so that the titles arrive in order.
+    private let titleQueue = DispatchQueue(label: "pop-mac.titles", qos: .utility)
+
     /// An Accessibility element as a dictionary key. Two elements for the same window are equal.
     private struct ElementKey: Hashable {
         let element: AXUIElement
@@ -135,6 +140,8 @@ final class WindowManager {
 
     /// The window numbers of elements that an app was asked about, with the app's process.
     private var windowNumbers: [ElementKey: (pid: pid_t, id: WindowID)] = [:]
+    /// Elements that had no window number, and when they were asked.
+    private var numberless: [ElementKey: TimeInterval] = [:]
     /// The Spaces whose windows were all asked for once.
     private var scannedSpaces: Set<WorkspaceKey> = []
     /// Windows that were turned down because they are no standard windows, and until when that holds.
@@ -457,7 +464,20 @@ final class WindowManager {
     private func windowNumber(of element: AXUIElement, pid: pid_t) -> WindowID? {
         let key = ElementKey(element: element)
         if let known = windowNumbers[key] { return known.id }
-        guard let id = AX.windowID(element) else { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
+        // An element that its app gave no number for is no window, as a popover. It is not asked
+        // about again for a while. A silent app said nothing: its window is asked about again.
+        if let failed = numberless[key], now - failed < 5 { return nil }
+        let id: WindowID
+        switch AX.askWindowID(element) {
+        case let .value(number): id = number
+        case .silent: return nil
+        case .none:
+            if numberless.count >= 512 { numberless.removeAll() }
+            numberless[key] = now
+            return nil
+        }
+        numberless.removeValue(forKey: key)
         // An app makes new elements all the time, so the oldest answers go.
         if windowNumbers.count >= 512 { windowNumbers.removeAll() }
         windowNumbers[key] = (pid, id)
@@ -488,14 +508,21 @@ final class WindowManager {
         let pid = observer.pid
         // The tracked window that the event is about. A window that was just created is not tracked yet.
         var known: WindowID?
-        if case .windowCreated = event {} else if let element = event.window {
-            known = lookup(element, pid: pid)
+        switch event {
+        case .windowCreated: break
+        case let .windowDestroyed(element), let .titleChanged(element):
+            // An element that is gone has no number to ask for, and a title matters for tracked
+            // windows only. Most of these events are about popovers and the like.
+            known = windows.values.first { $0.pid == pid && CFEqual($0.element, element) }?.id
+        default:
+            if let element = event.window { known = lookup(element, pid: pid) }
         }
         // The window's kept answers are stale after any event but a move or a change of focus, which
         // change none of them. A dragged window sends moves all the time, and its app is slow to
         // answer then. So is an app that just came to the front.
         switch event {
         case .windowMoved, .focusedWindowChanged: break
+        case .titleChanged: break
         default: if let known { windows[known]?.expireAnswers() }
         }
 
@@ -556,9 +583,32 @@ final class WindowManager {
             }
 
         case .titleChanged:
-            // Only tab bars show titles. Most title changes are of other windows.
-            if let known, autoTiler?.findStack(known) != nil {
-                scheduleStacksRefresh()
+            // Only tab bars show titles. Most title changes are of other windows, which are asked
+            // for their titles when one is needed.
+            guard let known, let window = windows[known] else { break }
+            // An answer about an older title is not used.
+            let generation = (titleGenerations[known] ?? 0) + 1
+            titleGenerations[known] = generation
+            guard autoTiler?.findStack(known) != nil else {
+                window.expireTitle()
+                break
+            }
+            // A browser changes its title while it loads a page, when it is slow to answer. The
+            // tab bar shows the old title until the app said the new one, off the main thread.
+            nonisolated(unsafe) let element = window.element
+            titleQueue.async { [weak self] in
+                let answer: AX.Answer<String> = AX.ask(element, kAXTitleAttribute)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, let window = self.windows[known] else { return }
+                        // Without an answer, the title is asked for again when it is next shown.
+                        guard case let .value(title) = answer, self.titleGenerations[known] == generation else {
+                            return window.expireTitle()
+                        }
+                        window.noteTitle(title)
+                        if self.autoTiler?.findStack(known) != nil { self.scheduleStacksRefresh() }
+                    }
+                }
             }
 
         case .appHidden:
@@ -865,7 +915,17 @@ final class WindowManager {
                 return true
             }
             Log.debug("window \(id) stays at \(frame), not in its tile \(tile)")
-            scheduleSecondLook(id, tile: tile)
+            // A window at its known minimum is as small as it gets: its tile has no room for it,
+            // as when two windows side by side both need more than their half. It is left alone.
+            // The window must be at its tile's corner, every side that is off the tile at its
+            // minimum, and one side larger than the tile.
+            let atMinimum = minimumSizes[id].map { minimum in
+                let width = abs(frame.width - tile.width) <= 2 || (minimum.width > 0 && abs(minimum.width - frame.width) <= 2)
+                let height = abs(frame.height - tile.height) <= 2 || (minimum.height > 0 && abs(minimum.height - frame.height) <= 2)
+                let atOrigin = abs(frame.x - tile.x) <= 2 && abs(frame.y - tile.y) <= 2
+                return atOrigin && width && height && (frame.width > tile.width + 2 || frame.height > tile.height + 2)
+            } ?? false
+            if !atMinimum { scheduleSecondLook(id, tile: tile) }
         case .givesUp:
             Log.info("window \(id) keeps leaving its tile; it stays at \(frame)")
         }
@@ -1032,6 +1092,7 @@ final class WindowManager {
         lookedAgain.removeValue(forKey: id)
         probedMinimums.removeValue(forKey: id)
         beforeTile.removeValue(forKey: id)
+        titleGenerations.removeValue(forKey: id)
         askedForFrame.remove(id)
         checkAfterAnswer.remove(id)
         levels.removeValue(forKey: id)

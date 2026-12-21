@@ -36,7 +36,8 @@ final class ManagedWindow {
 
     var appName: String { app.localizedName ?? "" }
     var bundleID: String { app.bundleIdentifier ?? "" }
-    var title: String { answer(kAXTitleAttribute) { AX.ask(element, kAXTitleAttribute) } ?? "" }
+    /// An app reports every change of a title, so the title is kept for longer than the rest.
+    var title: String { answer(kAXTitleAttribute, lifetime: 30) { AX.ask(element, kAXTitleAttribute) } ?? "" }
     var subrole: String? { answer(kAXSubroleAttribute) { AX.ask(element, kAXSubroleAttribute) } }
     var frame: Rect? { AX.frame(element) }
     var isMinimized: Bool { answer(kAXMinimizedAttribute) { AX.ask(element, kAXMinimizedAttribute) } ?? false }
@@ -56,9 +57,9 @@ final class ManagedWindow {
     }
 
     /// Returns the answer for `key`: the kept one while it is good, or else a new one from `ask`.
-    private func answer<T>(_ key: String, ask: () -> AX.Answer<T>) -> T? {
+    private func answer<T>(_ key: String, lifetime: TimeInterval = answerLifetime, ask: () -> AX.Answer<T>) -> T? {
         let now = ProcessInfo.processInfo.systemUptime
-        if let known = answers[key], now - known.time < Self.answerLifetime { return known.value as? T }
+        if let known = answers[key], now - known.time < lifetime { return known.value as? T }
         switch ask() {
         case let .value(value):
             answers[key] = (value, now)
@@ -83,6 +84,16 @@ final class ManagedWindow {
         for key in answers.keys {
             answers[key]?.time = -.infinity
         }
+    }
+
+    /// Records a title that the app gave off the main thread.
+    func noteTitle(_ title: String) {
+        answers[kAXTitleAttribute] = (title, ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// Makes the next read of the title ask the app again.
+    func expireTitle() {
+        answers[kAXTitleAttribute]?.time = -.infinity
     }
 
     /// Moves and resizes the window at once.
