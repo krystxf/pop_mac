@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        yieldToCopiesThatStartLater()
+
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.delegate = self
@@ -53,7 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Bundle ids of every Pop Mac build: the release and a renamed "Pop Mac Prod" copy.
-    private static let family = ["dev.krystof.popmac", "dev.krystof.popmac.prod"]
+    private nonisolated static let family = ["dev.krystof.popmac", "dev.krystof.popmac.prod"]
 
     /// Makes sure that only one Pop Mac manages windows.
     ///
@@ -75,6 +77,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         return true
+    }
+
+    /// Quits when another build of Pop Mac starts, so that the build started last manages the windows.
+    ///
+    /// A build that starts quits the others itself, but builds before 0.10 do not. Without this,
+    /// such a build would run beside this one, and the two would move every window against each other.
+    private func yieldToCopiesThatStartLater() {
+        guard let me = Bundle.main.bundleIdentifier else { return }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main
+        ) { note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            // Another copy of this same build quits by itself.
+            guard let id = app?.bundleIdentifier, id != me, Self.family.contains(id) else { return }
+            let name = app?.localizedName ?? id
+            MainActor.assumeIsolated {
+                Log.info("\(name) started; quitting, so that it manages the windows")
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     private func checkAccess() {
