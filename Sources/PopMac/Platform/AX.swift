@@ -47,6 +47,10 @@ enum AX {
 
         let error = body()
         let end = ProcessInfo.processInfo.systemUptime
+        // Pop Mac does nothing else while the main thread waits, so a long wait is worth a note.
+        if end - start > 0.1, Thread.isMainThread {
+            Log.debug("app \(pid) took \(Int((end - start) * 1000)) ms to answer on the main thread")
+        }
         // An app that is gone fails at once with the same error. Only a wait is a stall.
         if error == .cannotComplete, end - start >= Double(timeout) * 0.9 {
             let pause = stalls.withLock { $0.timedOut(pid, at: end) }

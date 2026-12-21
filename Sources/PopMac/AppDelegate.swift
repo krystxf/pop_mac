@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let settingsWindow = SettingsWindowController()
     private let welcome = WelcomeWindowController()
     private var permissionTimer: Timer?
+    private var copiesWatch: NSKeyValueObservation?
     private var configWatcher: DispatchSourceFileSystemObject?
     private var fileWatcher: DispatchSourceFileSystemObject?
 
@@ -28,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+
+        yieldToCopiesThatStartLater()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
@@ -53,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Bundle ids of every Pop Mac build: the release and a renamed "Pop Mac Prod" copy.
-    private static let family = ["dev.krystof.popmac", "dev.krystof.popmac.prod"]
+    private nonisolated static let family = ["dev.krystof.popmac", "dev.krystof.popmac.prod"]
 
     /// Makes sure that only one Pop Mac manages windows.
     ///
@@ -75,6 +78,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         return true
+    }
+
+    /// Quits when another build of Pop Mac starts, so that the build started last manages the windows.
+    ///
+    /// A build that starts quits the others itself, but builds before 0.10 do not. Without this,
+    /// such a build would run beside this one, and the two would move every window against each other.
+    ///
+    /// The list of running apps is watched, because macOS posts no launch notification for an
+    /// app without a Dock icon, as Pop Mac is.
+    private func yieldToCopiesThatStartLater() {
+        guard let me = Bundle.main.bundleIdentifier else { return }
+        // Another copy of this same build quits by itself, so only the other builds count.
+        let others = Self.family.filter { $0 != me }
+        // The copies that ran at the start were told to quit, and may take a moment to do so.
+        let quitting = Set(
+            NSWorkspace.shared.runningApplications
+                .filter { others.contains($0.bundleIdentifier ?? "") }.map(\.processIdentifier)
+        )
+        copiesWatch = NSWorkspace.shared.observe(\.runningApplications, options: [.new]) { _, change in
+            let started = (change.newValue ?? []).first {
+                others.contains($0.bundleIdentifier ?? "") && !quitting.contains($0.processIdentifier)
+            }
+            guard let name = started.map({ $0.localizedName ?? "another build" }) else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    Log.info("\(name) started; quitting, so that it manages the windows")
+                    NSApp.terminate(nil)
+                }
+            }
+        }
     }
 
     private func checkAccess() {
@@ -185,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("About Pop Mac", #selector(showAbout)))
 
         // Hold Option to show the debug item in place of About.
-        let debug = item("Copy Tiling Tree", #selector(copyTree))
+        let debug = item("Copy Diagnostics", #selector(copyDiagnostics))
         debug.isAlternate = true
         debug.keyEquivalentModifierMask = .option
         menu.addItem(debug)
@@ -258,10 +291,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func copyTree() {
+    /// Copies the layout and what Pop Mac did lately, for a bug report. Neither holds window titles.
+    @objc private func copyDiagnostics() {
         guard let manager else { return }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let system = ProcessInfo.processInfo.operatingSystemVersionString
+        let text = "Pop Mac \(version), macOS \(system)\n\n\(manager.dumpTree())\nLast messages:\n\(Log.recent)\n"
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(manager.dumpTree(), forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     @objc private func openAccessibility() {

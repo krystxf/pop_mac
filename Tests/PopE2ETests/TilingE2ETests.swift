@@ -159,6 +159,7 @@ struct TilingE2ETests {
         #expect(right.inset(by: -1).contains(inRight) && inRight.width < right.width - 2, "\(inRight) is not a smaller frame in \(right)")
 
         // A new tile gets a new answer, which the window keeps too.
+        try await session.expectKeyWindow(phone, bringForward: true)
         Keys.superPress(Keys.o)
         try await session.expectFrames([a: area.half(.up)])
         let down = area.half(.down)

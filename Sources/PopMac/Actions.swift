@@ -198,7 +198,7 @@ extension WindowManager {
 
     /// Picks the window in a direction, or the display in that direction when it is closer.
     private func moveTarget(_ id: WindowID, _ direction: Direction) -> MoveTarget? {
-        guard let rect = windows[id]?.frame,
+        guard let rect = currentFrame(of: id),
               let display = Displays.display(for: rect, in: displays)
         else { return nil }
 
@@ -210,7 +210,7 @@ extension WindowManager {
             return nextKey.map { .workspace($0) }
         }
 
-        guard let nextMonitor, let nextKey, let nextRect = windows[next]?.frame,
+        guard let nextMonitor, let nextKey, let nextRect = currentFrame(of: next),
               Displays.display(for: nextRect, in: displays)?.id != display.id
         else { return .window(next) }
 
@@ -220,7 +220,7 @@ extension WindowManager {
     // MARK: - Displays and Spaces
 
     func moveToMonitor(_ direction: Direction) {
-        guard let focused = focusedWindow(), let rect = focused.frame,
+        guard let focused = focusedWindow(), let rect = currentFrame(of: focused.id),
               let display = Displays.display(for: rect, in: displays)
         else { return }
 
@@ -257,7 +257,7 @@ extension WindowManager {
     }
 
     func toggleMaximize() {
-        guard let focused = focusedWindow(), let frame = focused.frame,
+        guard let focused = focusedWindow(), let frame = currentFrame(of: focused.id),
               let display = Displays.display(for: frame, in: displays)
         else { return }
 
@@ -279,7 +279,7 @@ extension WindowManager {
     // MARK: - Tile mode
 
     func enterTileMode() {
-        guard tileMode == nil, let focused = focusedWindow(), var rect = focused.frame else { return }
+        guard tileMode == nil, let focused = focusedWindow(), var rect = currentFrame(of: focused.id) else { return }
 
         if maximized.removeValue(forKey: focused.id) != nil {
             autoTiler?.reflow(focused.id)
@@ -391,7 +391,7 @@ extension WindowManager {
         guard var mode = tileMode else { return }
         let from = mode.swapWindow ?? mode.window
         guard let selected = selectWindow(direction, from: from), selected != mode.window,
-              let frame = windows[selected]?.frame
+              let frame = currentFrame(of: selected)
         else { return }
         mode.swapWindow = selected
         mode.overlay = frame
