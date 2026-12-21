@@ -73,6 +73,13 @@ final class MouseMonitor {
             stopPreview()
             return
         }
+        if !grab.receivedDrag, let manager {
+            // A window that still glides to its tile would pull away from the mouse, and its
+            // arrival would count as a move by Pop Mac, which makes the drop void.
+            for id in grab.candidates.keys where manager.animator.target(of: id) != nil {
+                manager.stopAnimation(id)
+            }
+        }
         grab.mouseDragged()
         guard let manager, !manager.isSwitchingSpaces, dragged == nil, !grab.candidates.isEmpty,
               Date().timeIntervalSince(lastCheck) > 0.1 else { return }
@@ -110,7 +117,7 @@ final class MouseMonitor {
         let grabbed = grab.mouseUp(generation: generation)
         let drop = Drop(since: downTime, cursor: Displays.cursor, stack: manager.holdsSuper(flags), generation: generation)
         for (id, rect) in grabbed {
-            settle(id, previous: nil, attempts: 10) { [weak self] in
+            settle(id, previous: nil, attempts: 16) { [weak self] in
                 self?.finish(id, original: rect, drop)
             }
         }
@@ -151,7 +158,7 @@ final class MouseMonitor {
     /// Apps apply a mouse resize with some lag, so the frame right after the
     /// mouse-up can miss the last few points.
     private func settle(_ id: WindowID, previous: Rect?, attempts: Int, done: @escaping () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 // A window that is gone settles at once. The drop's handler skips it.

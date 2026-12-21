@@ -88,7 +88,11 @@ final class WindowManager {
     var isSwitchingSpaces: Bool { spaceSwitches.isSwitching(at: ProcessInfo.processInfo.systemUptime) }
     /// True while the left mouse button is down.
     private var isMouseDown: Bool { NSEvent.pressedMouseButtons & 1 != 0 }
+    /// Whether each window is on the level of normal windows, and when the window server said so.
+    private var levels: [WindowID: (normal: Bool, time: TimeInterval)] = [:]
     private var departureTimer: Timer?
+    /// Counts the runs of `departureTimer`.
+    private var departureTurn = 0
     /// How many checks in a row found each tiled window off screen.
     private var offscreenStrikes: [WindowID: Int] = [:]
     /// How many checks in a row found each tilable window on screen but untiled.
@@ -140,11 +144,16 @@ final class WindowManager {
         mouse.start()
         self.mouse = mouse
 
-        departureTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        // The window server lists the windows on screen in under a millisecond, so this runs often.
+        // The parts that can ask apps run on every third turn.
+        departureTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.checkDepartedWindows()
+                guard let self else { return }
+                self.departureTurn += 1
+                let slowTurn = self.departureTurn % 3 == 0
+                self.checkDepartedWindows(withFloatRules: slowTurn)
                 // Some changes have no event, such as a window that another app moved to a display.
-                self?.updateWallpaperDims()
+                if slowTurn { self.updateWallpaperDims() }
             }
         }
         Log.info("started with \(windows.count) windows")
@@ -378,9 +387,13 @@ final class WindowManager {
 
         switch event {
         case let .windowCreated(element):
-            // Give the application a moment to set the window's final frame.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                MainActor.assumeIsolated { self?.onWindowCreated(element, observer) }
+            // Most windows can tile at once. Some are not ready yet: their app has not said what
+            // kind of window they are, or the window server does not know them. They get two more looks.
+            onWindowCreated(element, observer)
+            for delay in [0.1, 0.4] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    MainActor.assumeIsolated { self?.onWindowCreated(element, observer) }
+                }
             }
 
         case .windowDestroyed:
@@ -439,14 +452,16 @@ final class WindowManager {
             }
 
         case .appShown:
-            for window in windows.values where window.pid == pid {
-                window.expireAnswers()
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    for window in self.windows.values where window.pid == pid {
-                        self.onMinimize(window.id, minimized: false)
+            // The windows return to their tiles at once. An app that still counts as hidden
+            // gets a second look.
+            for delay in [0, 0.1] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        for window in self.windows.values where window.pid == pid {
+                            window.expireAnswers()
+                            self.onMinimize(window.id, minimized: false)
+                        }
                     }
                 }
             }
@@ -455,6 +470,11 @@ final class WindowManager {
 
     private func onWindowCreated(_ element: AXUIElement, _ observer: AppObserver) {
         guard let window = register(element, observer) else { return }
+        // Some apps make a window before they show it. A tile for it would be an empty place
+        // until then. The window is tiled when it shows up on screen.
+        guard Displays.onScreenFrame(of: window.id) != nil else { return }
+        // A window that just opened can still change what it says about itself.
+        window.expireAnswers()
         autoTileIfNeeded(window.id)
     }
 
@@ -694,6 +714,7 @@ final class WindowManager {
         lastApplied.removeValue(forKey: id)
         minimumSizes.removeValue(forKey: id)
         keeper.forget(id)
+        levels.removeValue(forKey: id)
         pendingChecks.removeValue(forKey: id)
         floating.remove(id)
         forceTile.remove(id)
@@ -806,9 +827,9 @@ final class WindowManager {
     ///   longer on screen. It leaves the tree, so the others fill its tile.
     /// - A window that arrived is on screen, but in no tree. It gets tiled.
     ///
-    /// Both must hold on two checks in a row, because windows also leave and
-    /// enter the screen for a moment while a Space switch animates.
-    private func checkDepartedWindows() {
+    /// A window must be gone on three checks in a row, and there on two, which takes about a
+    /// second. Windows also leave and enter the screen for a moment while a Space switch animates.
+    private func checkDepartedWindows(withFloatRules: Bool) {
         guard !isSwitchingSpaces, let autoTiler, !isMouseDown, !SpaceMover.isMoving else { return }
 
         let onScreen = Displays.onScreenWindows()
@@ -827,7 +848,7 @@ final class WindowManager {
         }
 
         // A window whose title now matches a user's float rule leaves its tile.
-        for id in Array(autoTiler.attached.keys) where visible.contains(id) && !forceTile.contains(id) {
+        for id in Array(autoTiler.attached.keys) where withFloatRules && visible.contains(id) && !forceTile.contains(id) {
             if let window = windows[id], matchesFloatRule(window) {
                 Log.debug("window \(id) matches a float rule now; floating it")
                 autoTiler.detachWindow(id)
@@ -842,7 +863,7 @@ final class WindowManager {
             else { continue }
 
             let count = (offscreenStrikes[id] ?? 0) + 1
-            if count >= 2 {
+            if count >= 3 {
                 Log.debug("window \(id) left the visible Space; untiling it")
                 detachQuietly(id)
             } else {
@@ -953,13 +974,25 @@ final class WindowManager {
         guard let window = windows[id], !floating.contains(id), !window.isHidden,
               window.isStandard, !window.isMinimized, !window.isFullscreen else { return false }
         // A window that its app keeps above the others floats, like Meet's picture-in-picture window.
-        // The window server knows the level without a call to the app. A window that it does
-        // not know yet waits: it is looked at again a moment after it opened.
-        guard Displays.isNormalLevel(id) == true else { return false }
+        // A window that the window server does not know yet waits: it is looked at again
+        // a moment after it opened.
+        guard isNormalLevel(id) else { return false }
         if matchesFloatRule(window) {
             return forceTile.contains(id)
         }
         return window.isResizable
+    }
+
+    /// True if the window is on the level of normal windows, as far as the window server knows it.
+    ///
+    /// The answer is kept for two seconds. A drag preview asks for every window of a tree,
+    /// many times a second, and a window seldom changes its level.
+    private func isNormalLevel(_ id: WindowID) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let known = levels[id], now - known.time < 2 { return known.normal }
+        guard let normal = Displays.isNormalLevel(id) else { return false }
+        levels[id] = (normal, now)
+        return normal
     }
 
     /// True if the window matches a float rule in the config.
@@ -1649,7 +1682,7 @@ extension WindowManager: @preconcurrency TilingEnvironment {
     }
 
     /// Stops a gliding window where it is. Windows that wait for it go to their tiles at once.
-    private func stopAnimation(_ id: WindowID) {
+    func stopAnimation(_ id: WindowID) {
         animator.cancel(id)
         placeFollowers(of: id)
     }
