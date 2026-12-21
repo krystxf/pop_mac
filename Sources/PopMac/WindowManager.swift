@@ -1207,6 +1207,8 @@ final class WindowManager {
         minimizedAttachments.removeAll()
         // These places are in the trees of the tiler that is gone.
         closedTiles.removeAll()
+        leftTrees.removeAll()
+        hiddenTrees.removeAll()
 
         if settings.tileByDefault {
             settings.tileByDefault = false
