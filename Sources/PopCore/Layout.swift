@@ -9,10 +9,13 @@ public struct SavedLayout: Codable, Equatable {
     public var trees: [SavedTree]
     /// The names and colors of stack tabs. Layouts from older versions have none.
     public var tabs: [TabLabel]?
+    /// The bundle identifiers of apps that use native tabs. Layouts from older versions have none.
+    public var tabbedApps: [String]?
 
-    public init(trees: [SavedTree], tabs: [TabLabel]? = nil) {
+    public init(trees: [SavedTree], tabs: [TabLabel]? = nil, tabbedApps: [String]? = nil) {
         self.trees = trees
         self.tabs = tabs
+        self.tabbedApps = tabbedApps
     }
 
     public static var defaultURL: URL {

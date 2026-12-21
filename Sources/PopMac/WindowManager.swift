@@ -73,6 +73,15 @@ final class WindowManager {
     private var stackFollowers: [WindowID: [(id: WindowID, target: Rect)]] = [:]
     /// Tiled windows that were just closed. A native tab of the same app may take their tile.
     private var closingTabs: [WindowID: (pid: pid_t, frame: Rect)] = [:]
+    /// Apps that use native tabs, by bundle identifier. Only their closed windows keep their
+    /// tile for a moment, for the next tab. Other apps' neighbors fill the tile at once.
+    /// An app that is not listed is added when one of its tabs is seen to replace another.
+    private var tabbedApps: Set<String> = [
+        "com.apple.finder", "com.apple.Terminal", "com.apple.dt.Xcode", "com.apple.TextEdit",
+        "com.apple.Preview", "com.mitchellh.ghostty",
+    ]
+    /// Tiled windows that closed a moment ago, of apps not known for tabs, with their places in the tree.
+    private var closedTiles: [WindowID: (pid: pid_t, bundleID: String, frame: Rect, place: AutoTiler.Attachment)] = [:]
     /// Window-server frames can be translated across displays during a Space animation.
     private(set) var spaceSwitches = SpaceSwitchClock()
     private var spaceScan: DispatchWorkItem?
@@ -463,6 +472,14 @@ final class WindowManager {
             autoTiler.replace(sibling, with: id)
             return
         }
+        if let closed = closedTab(replacedBy: id) {
+            // The app uses native tabs after all. Its next closed window keeps its tile for the next tab.
+            Log.debug("window \(id) is a tab that replaces the closed window \(closed.id); \(closed.bundleID) uses tabs")
+            closedTiles.removeValue(forKey: closed.id)
+            tabbedApps.insert(closed.bundleID)
+            scheduleLayoutSave()
+            if autoTiler.workspace(of: closed.place) == actualKey(of: id), autoTiler.restore(id, to: closed.place) { return }
+        }
         autoTiler.autoTile(id, ignoreFocus: false)
     }
 
@@ -488,6 +505,15 @@ final class WindowManager {
                   let otherFrame = other.frame, otherFrame.approximatelyEquals(frame, tolerance: 4)
             else { continue }
             return other.id
+        }
+        return nil
+    }
+
+    /// Finds the window that closed a moment ago at the frame where a new window of the same app shows now.
+    private func closedTab(replacedBy id: WindowID) -> (id: WindowID, bundleID: String, place: AutoTiler.Attachment)? {
+        guard !closedTiles.isEmpty, let window = windows[id], let frame = currentFrame(of: id) else { return nil }
+        for (other, closed) in closedTiles where closed.pid == window.pid && closed.frame.approximatelyEquals(frame, tolerance: 4) {
+            return (other, closed.bundleID, closed.place)
         }
         return nil
     }
@@ -638,17 +664,28 @@ final class WindowManager {
             prevFocused[0] = nil
         }
 
-        let pid = windows[id]?.pid
-        windows.removeValue(forKey: id)
+        let closed = windows.removeValue(forKey: id)
         stopAnimation(id)
-        if let autoTiler, autoTiler.isAttached(id), let pid, let frame = lastApplied[id] {
-            // Wait briefly: if this was a native tab, the next tab takes its tile.
-            closingTabs[id] = (pid, frame)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, self.closingTabs.removeValue(forKey: id) != nil else { return }
-                    detach()
+        if let autoTiler, autoTiler.isAttached(id), let closed, let frame = lastApplied[id] {
+            if tabbedApps.contains(closed.bundleID) {
+                // Wait briefly: if this was a native tab, the next tab takes its tile.
+                closingTabs[id] = (closed.pid, frame)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.closingTabs.removeValue(forKey: id) != nil else { return }
+                        detach()
+                    }
                 }
+            } else {
+                // The neighbors fill the tile at once. If a tab of the app shows up there after all,
+                // it gets the place back, and the app is known for tabs from then on.
+                if let place = autoTiler.attachment(of: id) {
+                    closedTiles[id] = (closed.pid, closed.bundleID, frame, place)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                        MainActor.assumeIsolated { _ = self?.closedTiles.removeValue(forKey: id) }
+                    }
+                }
+                detach()
             }
         } else {
             detach()
@@ -949,6 +986,7 @@ final class WindowManager {
         for label in saved?.tabs ?? [] where tabLabels[label.window] == nil {
             tabLabels[label.window] = label
         }
+        tabbedApps.formUnion(saved?.tabbedApps ?? [])
 
         // Rebuild the saved layout first, with its stacks. Then tile the other windows
         // from back to front, so the frontmost window is split last.
@@ -1083,6 +1121,7 @@ final class WindowManager {
             tabLabels = tabLabels.filter { alive.contains($0.key) }
         }
         layout.tabs = tabLabels.values.sorted { $0.window < $1.window }
+        layout.tabbedApps = tabbedApps.sorted()
         do {
             try layout.save()
         } catch {

@@ -74,7 +74,7 @@ macOS restricts what a window manager can do. These parts differ from Pop Shell:
 
 - **Spaces:** Pop Mac cannot create Spaces. To move a window to another Space, it drags the window's title bar and presses ⌃← or ⌃→. This depends on the Mission Control shortcuts, and some apps may not respond to it.
 - **Stacks:** macOS cannot hide a single window of another app. Stacked windows overlap in one tile, and the selected tab's window is raised above the others.
-- **Native tabs:** each macOS tab is a window. The selected tab takes the tile of the tab it replaced.
+- **Native tabs:** each macOS tab is a window. The selected tab takes the tile of the tab it replaced. For that, the tile of a closed window stays free for a moment, but only for apps that use native tabs. Pop Mac knows some of them, and learns the others the first time one of their tabs closes.
 - **Snap back:** a tiled window that something other than a mouse drag moves returns to its tile. Pop Mac compares every tiled window with its tile, so a window that missed its tile, because its app was busy or set a frame of its own, goes there a moment later.
 - **Own sizes:** some windows never take their whole tile. A terminal keeps whole rows and columns, and the Android emulator keeps the aspect ratio of its device. Such a window answers the same tile with the same smaller frame again. Then it keeps that frame inside its tile.
 - **Minimum sizes:** macOS does not tell other apps a window's minimum size, so Pop Mac learns it the first time a window refuses a smaller tile. Its neighbors then make room. If the minimums on a display add up to more than it has, windows still overlap.
