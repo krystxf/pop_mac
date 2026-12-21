@@ -5,9 +5,9 @@ import PopCore
 /// A top-level window of another application, reached through Accessibility.
 ///
 /// Reading an attribute is a call to the window's app, which waits for the app to answer.
-/// The answers that say whether the window can tile are kept for a moment, because Pop Mac
+/// The answers that say whether the window can tile are kept for two seconds, because Pop Mac
 /// asks for them often: for every window of a tree, many times a second during a drag.
-/// An event from the window ends the moment early. While the app is silent, the last
+/// An event from the window ends that time early. While the app is silent, the last
 /// answer stays good, so a window of an app that hangs keeps its tile.
 final class ManagedWindow {
     let id: WindowID
@@ -17,7 +17,10 @@ final class ManagedWindow {
     let appElement: AXUIElement
 
     /// How long an answer stays good without an event from the window.
-    private static let answerLifetime: TimeInterval = 0.5
+    ///
+    /// Every event of the window but a move ends it at once, so it only bounds how long a change
+    /// that sent no event goes unseen.
+    private static let answerLifetime: TimeInterval = 2
     /// The last answer for each attribute, with the time it came. Used on the main thread only.
     private var answers: [String: (value: Any?, time: TimeInterval)] = [:]
     /// A window's role never changes.

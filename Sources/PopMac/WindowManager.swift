@@ -1092,20 +1092,25 @@ final class WindowManager {
 
     // MARK: - Focus
 
-    /// Windows that are visible on screen, from front to back.
-    func activeWindowList() -> [ManagedWindow] {
-        Displays.onScreenWindowIDs().compactMap { windows[$0] }
-    }
-
+    /// The frames come from the window server, so a focus move never waits for an app.
     func selectWindow(_ direction: Direction, from id: WindowID) -> WindowID? {
-        guard let rect = windows[id]?.frame else { return nil }
-        let candidates = activeWindowList().compactMap { window -> WindowCandidate? in
+        let onScreen = Displays.onScreenWindows()
+        guard let rect = onScreen.first(where: { $0.id == id })?.frame ?? windows[id]?.frame else { return nil }
+        let candidates = onScreen.compactMap { window -> WindowCandidate? in
+            guard window.id != id, windows[window.id] != nil else { return nil }
             // Only the selected tab of a stack can take focus this way.
             if let stack = autoTiler?.findStack(window.id)?.stack, stack.active != window.id { return nil }
-            guard window.id != id, let frame = window.frame else { return nil }
-            return WindowCandidate(id: window.id, rect: frame)
+            return WindowCandidate(id: window.id, rect: window.frame)
         }
         return FocusSelector.select(direction, from: rect, among: candidates)
+    }
+
+    /// A window's frame, from the window server while the window is on screen.
+    ///
+    /// The window server answers at once. The window's app is asked only for a window that is
+    /// not on screen, and may take a while to answer.
+    func currentFrame(of id: WindowID) -> Rect? {
+        Displays.onScreenFrame(of: id) ?? windows[id]?.frame
     }
 
     /// Focuses a window, and moves the cursor onto it if enabled.
@@ -1116,7 +1121,7 @@ final class WindowManager {
             scheduleStacksRefresh()
         }
         window.focus()
-        if moveCursor, settings.mouseCursorFollowsActiveWindow, let frame = window.frame {
+        if moveCursor, settings.mouseCursorFollowsActiveWindow, let frame = currentFrame(of: id) {
             let point = settings.mouseCursorFocusLocation.point(in: frame)
             CGWarpMouseCursorPosition(CGPoint(x: point.x, y: point.y))
             CGAssociateMouseAndMouseCursorPosition(1)
@@ -1171,7 +1176,9 @@ final class WindowManager {
         if animator.target(of: id) != nil, !hint.surrounds(id) { return false }
         // In Mission Control and App Exposé, and while they close, the window server
         // reports the frame of the window's thumbnail. Wait for the real frame.
-        if animator.target(of: id) == nil, let real = window.frame, !real.approximatelyEquals(frame, tolerance: 2) {
+        // A window that the window server shows in its tile is not a thumbnail, and its app need not be asked.
+        let inTile = autoTiler?.isAttached(id) == true && lastApplied[id]?.approximatelyEquals(frame, tolerance: 2) == true
+        if !inTile, animator.target(of: id) == nil, let real = window.frame, !real.approximatelyEquals(frame, tolerance: 2) {
             retryHint()
             return false
         }
@@ -1485,7 +1492,7 @@ final class WindowManager {
 
     /// Snaps a floating window to the display grid.
     func snap(_ window: ManagedWindow) {
-        guard let frame = window.frame, let display = Displays.display(for: frame, in: displays) else { return }
+        guard let frame = currentFrame(of: window.id), let display = Displays.display(for: frame, in: displays) else { return }
         let cell = Grid.cell(monitor: display.workArea, columnSize: settings.columnSize, rowSize: settings.rowSize)
         let snapped = Grid.change(frame, cell: cell, dx: 0, dy: 0, dw: 0, dh: 0, monitors: displays.map(\.workArea))
         move(window, to: snapped)
