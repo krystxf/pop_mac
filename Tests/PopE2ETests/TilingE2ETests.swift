@@ -161,6 +161,8 @@ struct TilingE2ETests {
         let a = try session.app.open("A")
         let b = try session.app.open("B")
         try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        // C splits the tile of the focused window, which is B only if the test app is in front.
+        try await session.expectKeyWindow(b, bringForward: true)
         let c = try session.app.open("C")
         let right = area.half(.right)
         try await session.expectFrames([a: area.half(.left), b: right.half(.up), c: right.half(.down)])
@@ -194,6 +196,8 @@ struct TilingE2ETests {
         let a = try session.app.open("A")
         let b = try session.app.open("B")
         try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        // C splits the tile of the focused window, which is B only if the test app is in front.
+        try await session.expectKeyWindow(b, bringForward: true)
         let c = try session.app.open("C")
         let right = area.half(.right)
         try await session.expectFrames([a: area.half(.left), b: right.half(.up), c: right.half(.down)])
@@ -227,6 +231,47 @@ struct TilingE2ETests {
         try await Task.sleep(for: .milliseconds(600))
         try session.app.unhide()
         try await session.expectCover(of: windows, in: area)
+    }
+
+    @Test func maximizeFillsTheWorkAreaAndGoesBack() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        try await session.expectKeyWindow(b, bringForward: true)
+
+        Keys.superPress(Keys.m)
+        try await session.expectFrames([a: area.half(.left), b: area])
+        try await session.expectKeyWindow(b, bringForward: true)
+        Keys.superPress(Keys.m)
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+    }
+
+    @Test func superShiftArrowMovesTheWindowAcross() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        // C splits the tile of the focused window, which is B only if the test app is in front.
+        try await session.expectKeyWindow(b, bringForward: true)
+        let c = try session.app.open("C")
+        let right = area.half(.right)
+        try await session.expectFrames([a: area.half(.left), b: right.half(.up), c: right.half(.down)])
+        try await session.expectKeyWindow(c, bringForward: true)
+
+        Keys.superPress(Keys.left, shift: true)
+        try await session.expectCover(of: [a, b, c], in: area)
+        // C is on the left side now, and B has the right side to itself.
+        try await session.expectFrames([b: right])
+        Keys.superPress(Keys.right, shift: true)
+        try await session.expectCover(of: [a, b, c], in: area)
+        try await session.expectFrames([a: area.half(.left)])
     }
 
     @Test func aWindowAboveTheOthersFloats() async throws {

@@ -50,10 +50,11 @@ enum Keys {
     static let right: CGKeyCode = 124
     static let g: CGKeyCode = 5
     static let o: CGKeyCode = 31
+    static let m: CGKeyCode = 46
 
     /// Presses a key with Super, which is ⌃⌥ by default.
-    static func superPress(_ code: CGKeyCode) {
-        let flags: CGEventFlags = [.maskControl, .maskAlternate]
+    static func superPress(_ code: CGKeyCode, shift: Bool = false) {
+        let flags: CGEventFlags = shift ? [.maskControl, .maskAlternate, .maskShift] : [.maskControl, .maskAlternate]
         for down in [true, false] {
             let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
             event?.flags = flags
