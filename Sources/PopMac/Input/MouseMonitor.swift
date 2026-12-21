@@ -73,13 +73,6 @@ final class MouseMonitor {
             stopPreview()
             return
         }
-        if !grab.receivedDrag, let manager {
-            // A window that still glides to its tile would pull away from the mouse, and its
-            // arrival would count as a move by Pop Mac, which makes the drop void.
-            for id in grab.candidates.keys where manager.animator.target(of: id) != nil {
-                manager.stopAnimation(id)
-            }
-        }
         grab.mouseDragged()
         guard let manager, !manager.isSwitchingSpaces, dragged == nil, !grab.candidates.isEmpty,
               Date().timeIntervalSince(lastCheck) > 0.1 else { return }

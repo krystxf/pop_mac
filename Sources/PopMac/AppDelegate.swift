@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let settingsWindow = SettingsWindowController()
     private let welcome = WelcomeWindowController()
     private var permissionTimer: Timer?
+    private var copiesWatch: NSKeyValueObservation?
     private var configWatcher: DispatchSourceFileSystemObject?
     private var fileWatcher: DispatchSourceFileSystemObject?
 
@@ -83,18 +84,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ///
     /// A build that starts quits the others itself, but builds before 0.10 do not. Without this,
     /// such a build would run beside this one, and the two would move every window against each other.
+    ///
+    /// The list of running apps is watched, because macOS posts no launch notification for an
+    /// app without a Dock icon, as Pop Mac is.
     private func yieldToCopiesThatStartLater() {
         guard let me = Bundle.main.bundleIdentifier else { return }
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main
-        ) { note in
-            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            // Another copy of this same build quits by itself.
-            guard let id = app?.bundleIdentifier, id != me, Self.family.contains(id) else { return }
-            let name = app?.localizedName ?? id
-            MainActor.assumeIsolated {
-                Log.info("\(name) started; quitting, so that it manages the windows")
-                NSApp.terminate(nil)
+        // Another copy of this same build quits by itself, so only the other builds count.
+        let others = Self.family.filter { $0 != me }
+        // The copies that ran at the start were told to quit, and may take a moment to do so.
+        let quitting = Set(
+            NSWorkspace.shared.runningApplications
+                .filter { others.contains($0.bundleIdentifier ?? "") }.map(\.processIdentifier)
+        )
+        copiesWatch = NSWorkspace.shared.observe(\.runningApplications, options: [.new]) { _, change in
+            let started = (change.newValue ?? []).first {
+                others.contains($0.bundleIdentifier ?? "") && !quitting.contains($0.processIdentifier)
+            }
+            guard let name = started.map({ $0.localizedName ?? "another build" }) else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    Log.info("\(name) started; quitting, so that it manages the windows")
+                    NSApp.terminate(nil)
+                }
             }
         }
     }

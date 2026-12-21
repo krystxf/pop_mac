@@ -151,7 +151,7 @@ final class WindowManager {
                 guard let self else { return }
                 self.departureTurn += 1
                 let slowTurn = self.departureTurn % 3 == 0
-                self.checkDepartedWindows(withFloatRules: slowTurn)
+                self.checkDepartedWindows(slowTurn: slowTurn)
                 // Some changes have no event, such as a window that another app moved to a display.
                 if slowTurn { self.updateWallpaperDims() }
             }
@@ -389,10 +389,12 @@ final class WindowManager {
         case let .windowCreated(element):
             // Most windows can tile at once. Some are not ready yet: their app has not said what
             // kind of window they are, or the window server does not know them. They get two more looks.
-            onWindowCreated(element, observer)
+            // A window that got its tile too early, as a dialog that looked like a normal window
+            // at first, leaves it on a later look.
+            onWindowCreated(element, observer, first: true)
             for delay in [0.1, 0.4] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                    MainActor.assumeIsolated { self?.onWindowCreated(element, observer) }
+                    MainActor.assumeIsolated { self?.onWindowCreated(element, observer, first: false) }
                 }
             }
 
@@ -468,13 +470,22 @@ final class WindowManager {
         }
     }
 
-    private func onWindowCreated(_ element: AXUIElement, _ observer: AppObserver) {
+    /// Looks at a window that its app just made. `first` is false for the looks a moment later.
+    private func onWindowCreated(_ element: AXUIElement, _ observer: AppObserver, first: Bool) {
         guard let window = register(element, observer) else { return }
+        // A new tab takes the tile of the tab before it, once that tab is off screen. That takes a moment.
+        if first, tabbedApps.contains(window.bundleID) { return }
         // Some apps make a window before they show it. A tile for it would be an empty place
         // until then. The window is tiled when it shows up on screen.
         guard Displays.onScreenFrame(of: window.id) != nil else { return }
         // A window that just opened can still change what it says about itself.
         window.expireAnswers()
+        levels.removeValue(forKey: window.id)
+        if !first, autoTiler?.isAttached(window.id) == true, !isTilable(window.id) {
+            Log.debug("window \(window.id) cannot tile after all; untiling it")
+            detachQuietly(window.id)
+            return
+        }
         autoTileIfNeeded(window.id)
     }
 
@@ -496,8 +507,10 @@ final class WindowManager {
             // The app uses native tabs after all. Its next closed window keeps its tile for the next tab.
             Log.debug("window \(id) is a tab that replaces the closed window \(closed.id); \(closed.bundleID) uses tabs")
             closedTiles.removeValue(forKey: closed.id)
-            tabbedApps.insert(closed.bundleID)
-            scheduleLayoutSave()
+            if !closed.bundleID.isEmpty {
+                tabbedApps.insert(closed.bundleID)
+                scheduleLayoutSave()
+            }
             if autoTiler.workspace(of: closed.place) == actualKey(of: id), autoTiler.restore(id, to: closed.place) { return }
         }
         autoTiler.autoTile(id, ignoreFocus: false)
@@ -611,6 +624,7 @@ final class WindowManager {
                 // The window went above the others after it got its tile, or its level was not
                 // known yet then. It floats, back at its frame from before.
                 Log.debug("window \(id) stays above the other windows; floating it")
+                levels[id] = (false, ProcessInfo.processInfo.systemUptime)
                 autoTiler.detachWindow(id)
                 continue
             }
@@ -829,7 +843,7 @@ final class WindowManager {
     ///
     /// A window must be gone on three checks in a row, and there on two, which takes about a
     /// second. Windows also leave and enter the screen for a moment while a Space switch animates.
-    private func checkDepartedWindows(withFloatRules: Bool) {
+    private func checkDepartedWindows(slowTurn: Bool) {
         guard !isSwitchingSpaces, let autoTiler, !isMouseDown, !SpaceMover.isMoving else { return }
 
         let onScreen = Displays.onScreenWindows()
@@ -839,7 +853,9 @@ final class WindowManager {
 
         // A tiled window that is not at its tile goes there, also when its change sent no event.
         // The window server's frames need no call to the apps. The check asks the app.
-        for window in onScreen where autoTiler.isAttached(window.id) && stackDrag == nil {
+        // It runs on the slow turns only: while Mission Control shows the windows elsewhere, every
+        // window would have its app asked on every turn.
+        for window in onScreen where slowTurn && autoTiler.isAttached(window.id) && stackDrag == nil {
             let id = window.id
             guard pendingChecks[id] == nil, animator.target(of: id) == nil, maximized[id] == nil, let tile = lastApplied[id],
                   !window.frame.approximatelyEquals(tile, tolerance: 2), !keeper.isInPlace(id, frame: window.frame, tile: tile)
@@ -848,7 +864,7 @@ final class WindowManager {
         }
 
         // A window whose title now matches a user's float rule leaves its tile.
-        for id in Array(autoTiler.attached.keys) where withFloatRules && visible.contains(id) && !forceTile.contains(id) {
+        for id in Array(autoTiler.attached.keys) where slowTurn && visible.contains(id) && !forceTile.contains(id) {
             if let window = windows[id], matchesFloatRule(window) {
                 Log.debug("window \(id) matches a float rule now; floating it")
                 autoTiler.detachWindow(id)
@@ -1183,8 +1199,11 @@ final class WindowManager {
     ///
     /// The window server answers at once. The window's app is asked only for a window that is
     /// not on screen, and may take a while to answer.
+    ///
+    /// While a Space switch slides, the window server's frames slide with it, so the app is asked then.
     func currentFrame(of id: WindowID) -> Rect? {
-        Displays.onScreenFrame(of: id) ?? windows[id]?.frame
+        if isSwitchingSpaces, let frame = windows[id]?.frame { return frame }
+        return Displays.onScreenFrame(of: id) ?? windows[id]?.frame
     }
 
     /// Focuses a window, and moves the cursor onto it if enabled.
@@ -1683,7 +1702,7 @@ extension WindowManager: @preconcurrency TilingEnvironment {
     }
 
     /// Stops a gliding window where it is. Windows that wait for it go to their tiles at once.
-    func stopAnimation(_ id: WindowID) {
+    private func stopAnimation(_ id: WindowID) {
         animator.cancel(id)
         placeFollowers(of: id)
     }
