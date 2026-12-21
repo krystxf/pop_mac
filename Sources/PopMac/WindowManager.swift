@@ -463,10 +463,14 @@ final class WindowManager {
         let key = ElementKey(element: element)
         if let known = windowNumbers[key] { return known.id }
         let now = ProcessInfo.processInfo.systemUptime
-        // An element without a number is mostly no window. It may also be a window whose app
-        // was silent, so it is asked about again after a while.
+        // An element that its app gave no number for is no window, as a popover. It is not asked
+        // about again for a while. A silent app said nothing: its window is asked about again.
         if let failed = numberless[key], now - failed < 5 { return nil }
-        guard let id = AX.windowID(element) else {
+        let id: WindowID
+        switch AX.askWindowID(element) {
+        case let .value(number): id = number
+        case .silent: return nil
+        case .none:
             if numberless.count >= 512 { numberless.removeAll() }
             numberless[key] = now
             return nil
@@ -589,10 +593,11 @@ final class WindowManager {
             nonisolated(unsafe) let element = window.element
             titleQueue.async { [weak self] in
                 let answer: AX.Answer<String> = AX.ask(element, kAXTitleAttribute)
-                guard case let .value(title) = answer else { return }
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let self, let window = self.windows[known] else { return }
+                        // Without an answer, the title is asked for again when it is next shown.
+                        guard case let .value(title) = answer else { return window.expireTitle() }
                         window.noteTitle(title)
                         if self.autoTiler?.findStack(known) != nil { self.scheduleStacksRefresh() }
                     }
@@ -905,9 +910,11 @@ final class WindowManager {
             Log.debug("window \(id) stays at \(frame), not in its tile \(tile)")
             // A window at its known minimum is as small as it gets: its tile has no room for it,
             // as when two windows side by side both need more than their half. It is left alone.
-            let minimum = minimumSizes[id]
-            let atMinimum = minimum.map {
-                ($0.width > 0 && abs($0.width - frame.width) <= 2) || ($0.height > 0 && abs($0.height - frame.height) <= 2)
+            // Every side that is off the tile must be at its minimum, and one side larger than the tile.
+            let atMinimum = minimumSizes[id].map { minimum in
+                let width = abs(frame.width - tile.width) <= 2 || (minimum.width > 0 && abs(minimum.width - frame.width) <= 2)
+                let height = abs(frame.height - tile.height) <= 2 || (minimum.height > 0 && abs(minimum.height - frame.height) <= 2)
+                return width && height && (frame.width > tile.width + 2 || frame.height > tile.height + 2)
             } ?? false
             if !atMinimum { scheduleSecondLook(id, tile: tile) }
         case .givesUp:
