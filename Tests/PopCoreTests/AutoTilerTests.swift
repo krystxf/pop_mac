@@ -488,6 +488,16 @@ struct AutoTilerTests {
         #expect(pastel.tabs == [TabLabel(window: 3, color: .purple)])
     }
 
+    @Test func savedLayoutKeepsMinimumSizes() throws {
+        let saved = SavedLayout(trees: [], minimums: [SavedMinimum(window: 7, size: Size(width: 900, height: 0))])
+        let decoded = try JSONDecoder().decode(SavedLayout.self, from: JSONEncoder().encode(saved))
+        #expect(decoded == saved)
+
+        // A layout from before minimum sizes were saved has none.
+        let old = try JSONDecoder().decode(SavedLayout.self, from: Data(#"{"trees":[]}"#.utf8))
+        #expect(old.minimums == nil)
+    }
+
     @Test func savedLayoutSkipsWindowsThatAreGone() {
         _ = openStackBottomRight()
         let saved = tiler.forest.snapshot()

@@ -957,6 +957,7 @@ final class WindowManager {
                 else { continue }
                 probedMinimums[id] = minimum
                 probeMinimum(window, minimum: minimum, refused: refused)
+                scheduleLayoutSave()
             }
         }
     }
@@ -1403,6 +1404,12 @@ final class WindowManager {
             tabLabels[label.window] = label
         }
         tabbedApps.formUnion(saved?.tabbedApps ?? [])
+        // A window keeps its minimum size over a restart of Pop Mac. Without it, the window would
+        // overlap its neighbor again until Pop Mac saw that it does not shrink.
+        for minimum in saved?.minimums ?? [] where windows[minimum.window] != nil && minimumSizes[minimum.window] == nil {
+            minimumSizes[minimum.window] = minimum.size
+            probedMinimums[minimum.window] = minimum.size
+        }
 
         // Rebuild the saved layout first, with its stacks. Then tile the other windows
         // from back to front, so the frontmost window is split last.
@@ -1565,6 +1572,9 @@ final class WindowManager {
         }
         layout.tabs = tabLabels.values.sorted { $0.window < $1.window }
         layout.tabbedApps = tabbedApps.sorted()
+        // Only the minimums that held when the window was asked again: a busy app can fake one.
+        layout.minimums = minimumSizes.filter { probedMinimums[$0.key] == $0.value }
+            .map { SavedMinimum(window: $0.key, size: $0.value) }.sorted { $0.window < $1.window }
         do {
             try layout.save()
         } catch {
