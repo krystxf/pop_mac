@@ -389,12 +389,20 @@ final class WindowManager {
         return nil
     }
 
+    /// The focused window of the app in front.
+    ///
+    /// Every keyboard action starts here, so it should not wait for a busy app. The window that
+    /// took focus last is still the focused one if it belongs to the app in front and the window
+    /// server shows it in front of that app's other windows. Only otherwise is the app asked.
     func focusedWindow() -> ManagedWindow? {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let pid = Processes.pid(of: app),
-              let observer = observers[pid],
-              let element = observer.focusedWindow()
+              let observer = observers[pid]
         else { return nil }
+        if let last = prevFocused[1], let window = windows[last], window.pid == pid, Displays.frontWindow(of: pid) == last {
+            return window
+        }
+        guard let element = observer.focusedWindow() else { return nil }
         if let id = lookup(element, pid: pid) { return windows[id] }
         return register(element, observer)
     }
