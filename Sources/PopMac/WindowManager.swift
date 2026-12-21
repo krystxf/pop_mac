@@ -135,6 +135,8 @@ final class WindowManager {
 
     /// The window numbers of elements that an app was asked about, with the app's process.
     private var windowNumbers: [ElementKey: (pid: pid_t, id: WindowID)] = [:]
+    /// Elements that had no window number, and when they were asked.
+    private var numberless: [ElementKey: TimeInterval] = [:]
     /// The Spaces whose windows were all asked for once.
     private var scannedSpaces: Set<WorkspaceKey> = []
     /// Windows that were turned down because they are no standard windows, and until when that holds.
@@ -457,7 +459,16 @@ final class WindowManager {
     private func windowNumber(of element: AXUIElement, pid: pid_t) -> WindowID? {
         let key = ElementKey(element: element)
         if let known = windowNumbers[key] { return known.id }
-        guard let id = AX.windowID(element) else { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
+        // An element without a number is mostly no window. It may also be a window whose app
+        // was silent, so it is asked about again after a while.
+        if let failed = numberless[key], now - failed < 5 { return nil }
+        guard let id = AX.windowID(element) else {
+            if numberless.count >= 512 { numberless.removeAll() }
+            numberless[key] = now
+            return nil
+        }
+        numberless.removeValue(forKey: key)
         // An app makes new elements all the time, so the oldest answers go.
         if windowNumbers.count >= 512 { windowNumbers.removeAll() }
         windowNumbers[key] = (pid, id)
@@ -488,14 +499,21 @@ final class WindowManager {
         let pid = observer.pid
         // The tracked window that the event is about. A window that was just created is not tracked yet.
         var known: WindowID?
-        if case .windowCreated = event {} else if let element = event.window {
-            known = lookup(element, pid: pid)
+        switch event {
+        case .windowCreated: break
+        case let .windowDestroyed(element), let .titleChanged(element):
+            // An element that is gone has no number to ask for, and a title matters for tracked
+            // windows only. Most of these events are about popovers and the like.
+            known = windows.values.first { $0.pid == pid && CFEqual($0.element, element) }?.id
+        default:
+            if let element = event.window { known = lookup(element, pid: pid) }
         }
         // The window's kept answers are stale after any event but a move or a change of focus, which
         // change none of them. A dragged window sends moves all the time, and its app is slow to
         // answer then. So is an app that just came to the front.
         switch event {
         case .windowMoved, .focusedWindowChanged: break
+        case .titleChanged: if let known { windows[known]?.expireTitle() }
         default: if let known { windows[known]?.expireAnswers() }
         }
 
