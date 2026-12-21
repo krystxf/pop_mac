@@ -280,6 +280,32 @@ final class Session {
         Issue.record("Frames did not settle:\n\(report.joined(separator: "\n"))\n\(logTail())", sourceLocation: sourceLocation)
     }
 
+    /// Waits until the windows cover `area` exactly: each inside it, none over another, and no hole.
+    func expectCover(
+        of windows: [TestWindow],
+        in area: Rect,
+        timeout: Duration = .seconds(8),
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        func covers() -> Bool {
+            let frames = windows.compactMap { E2E.frame(of: $0) }
+            guard frames.count == windows.count, frames.allSatisfy({ area.inset(by: -1).contains($0) }) else { return false }
+            for (index, a) in frames.enumerated() {
+                for b in frames[(index + 1)...] {
+                    let width = min(a.maxX, b.maxX) - max(a.x, b.x)
+                    let height = min(a.maxY, b.maxY) - max(a.y, b.y)
+                    if width > 1, height > 1 { return false }
+                }
+            }
+            let covered = frames.reduce(0) { $0 + $1.width * $1.height }
+            return abs(covered - area.width * area.height) <= 4 * (area.width + area.height)
+        }
+        if try await waitUntil(timeout: timeout, covers) { return }
+
+        let report = windows.map { "\($0): \(E2E.frame(of: $0).map { "\($0)" } ?? "nothing")" }
+        Issue.record("Windows do not cover \(area):\n\(report.joined(separator: "\n"))\n\(logTail())", sourceLocation: sourceLocation)
+    }
+
     /// Waits until the window's frame stays the same for `period`, and returns that frame.
     func expectSteadyFrame(
         of window: TestWindow,

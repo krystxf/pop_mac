@@ -202,6 +202,33 @@ struct TilingE2ETests {
         try await session.expectFrames([a: area.half(.left), c: right])
     }
 
+    /// Windows that open and close faster than they glide still end up covering the work area.
+    @Test func windowsThatOpenAndCloseInARushCoverTheWorkArea() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        var windows = try ["A", "B", "C", "D", "E"].map { try session.app.open($0) }
+        try await session.expectCover(of: windows, in: area)
+
+        try session.app.close(windows.remove(at: 1))
+        try session.app.close(windows.remove(at: 2))
+        let f = try session.app.open("F")
+        windows.append(f)
+        try await session.expectCover(of: windows, in: area)
+
+        try session.app.minimize(windows[0])
+        try session.app.close(windows[2])
+        windows.remove(at: 2)
+        try session.app.restore(windows[0])
+        try await session.expectCover(of: windows, in: area)
+
+        try session.app.hide()
+        try await Task.sleep(for: .milliseconds(600))
+        try session.app.unhide()
+        try await session.expectCover(of: windows, in: area)
+    }
+
     @Test func aWindowAboveTheOthersFloats() async throws {
         let session = try Session()
         defer { session.close() }
