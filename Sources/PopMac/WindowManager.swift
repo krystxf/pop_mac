@@ -1032,6 +1032,11 @@ final class WindowManager {
         }
         Log.debug("window \(id) takes \(taken.width) x \(taken.height) after all; its app was only slow")
         minimumSizes[id] = size.width > 0 || size.height > 0 ? size : nil
+        // What the window took when it was asked for less is its minimum, seen at first hand.
+        // It needs no further question, and is saved.
+        probedMinimums[id] = minimumSizes[id]
+        confirmedMinimums[id] = minimumSizes[id]
+        scheduleLayoutSave()
         keeper.leftTile(id)
         autoTiler?.reflow(id)
     }
