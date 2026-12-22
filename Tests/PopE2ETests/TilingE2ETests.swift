@@ -137,6 +137,42 @@ struct TilingE2ETests {
         ], timeout: .seconds(8))
     }
 
+    /// A minimum size is learned once, and is known at once after a restart of Pop Mac.
+    @Test func aMinimumSizeIsKeptOverARestart() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        try await session.expectFrames([a: area])
+        let width = (area.width * 0.625).rounded()
+        try session.app.setMinimumSize(of: a, width: width, height: 300)
+        let b = try session.app.open("B")
+        let frames = [
+            a: Rect(area.x, area.y, width, area.height),
+            b: Rect(area.x + width, area.y, area.width - width, area.height),
+        ]
+        try await session.expectFrames(frames, timeout: .seconds(8))
+
+        // The minimum is saved when the window kept it on a second question, some seconds later.
+        let saved = try await waitUntil(timeout: .seconds(12)) {
+            SavedLayout.load(from: session.layoutURL)?.minimums?.contains { $0.window == a.id && $0.size.width == width } == true
+        }
+        try #require(saved, "Pop Mac did not save the minimum size\n\(session.logTail())")
+
+        session.stopPopMac()
+        try session.startPopMac()
+        // The windows are at their frames already, so wait for Pop Mac itself. Each start has a new log.
+        func newLog() -> String {
+            (try? String(contentsOf: session.logURL, encoding: .utf8)) ?? ""
+        }
+        let started = try await waitUntil(timeout: .seconds(10)) { newLog().contains("started with") }
+        try #require(started, "Pop Mac did not start again\n\(session.logTail())")
+        try await Task.sleep(for: .seconds(1.5))
+        try await session.expectFrames(frames)
+        #expect(!newLog().contains("needs at least"), "Pop Mac learned the minimum size again\n\(session.logTail())")
+    }
+
     @Test func aMinimizedWindowGetsItsTileBack() async throws {
         let session = try Session()
         defer { session.close() }

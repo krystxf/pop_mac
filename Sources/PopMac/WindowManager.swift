@@ -1607,8 +1607,8 @@ final class WindowManager {
         }
         var minimums = savedMinimums
         for (id, size) in confirmedMinimums where minimumSizes[id] == size {
-            guard let window = windows[id], !window.bundleID.isEmpty else { continue }
-            minimums[id] = SavedMinimum(window: id, size: size, app: window.bundleID)
+            guard let window = windows[id], !window.appKey.isEmpty else { continue }
+            minimums[id] = SavedMinimum(window: id, size: size, app: window.appKey)
         }
         layout.minimums = minimums.values.sorted { $0.window < $1.window }
         do {
@@ -2193,7 +2193,7 @@ extension WindowManager: @preconcurrency TilingEnvironment {
 
     /// Gives a window the minimum size that was saved for it before a restart of Pop Mac.
     private func restoreMinimum(of window: ManagedWindow) {
-        guard let saved = savedMinimums.removeValue(forKey: window.id), saved.app == window.bundleID, minimumSizes[window.id] == nil else { return }
+        guard let saved = savedMinimums.removeValue(forKey: window.id), saved.app == window.appKey, minimumSizes[window.id] == nil else { return }
         minimumSizes[window.id] = saved.size
         probedMinimums[window.id] = saved.size
         confirmedMinimums[window.id] = saved.size
