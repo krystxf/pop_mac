@@ -36,6 +36,9 @@ final class ManagedWindow {
 
     var appName: String { app.localizedName ?? "" }
     var bundleID: String { app.bundleIdentifier ?? "" }
+    /// Names the window's app in saved files: its bundle identifier, or its name if it has none,
+    /// as a program that is no app bundle.
+    var appKey: String { bundleID.isEmpty ? appName : bundleID }
     /// An app reports every change of a title, so the title is kept for longer than the rest.
     var title: String { answer(kAXTitleAttribute, lifetime: 30) { AX.ask(element, kAXTitleAttribute) } ?? "" }
     var subrole: String? { answer(kAXSubroleAttribute) { AX.ask(element, kAXSubroleAttribute) } }

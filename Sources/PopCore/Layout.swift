@@ -11,11 +11,14 @@ public struct SavedLayout: Codable, Equatable {
     public var tabs: [TabLabel]?
     /// The bundle identifiers of apps that use native tabs. Layouts from older versions have none.
     public var tabbedApps: [String]?
+    /// The smallest sizes that windows took. Layouts from older versions have none.
+    public var minimums: [SavedMinimum]?
 
-    public init(trees: [SavedTree], tabs: [TabLabel]? = nil, tabbedApps: [String]? = nil) {
+    public init(trees: [SavedTree], tabs: [TabLabel]? = nil, tabbedApps: [String]? = nil, minimums: [SavedMinimum]? = nil) {
         self.trees = trees
         self.tabs = tabs
         self.tabbedApps = tabbedApps
+        self.minimums = minimums
     }
 
     public static var defaultURL: URL {
@@ -30,6 +33,21 @@ public struct SavedLayout: Codable, Equatable {
     public func save(to url: URL = defaultURL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(self).write(to: url, options: .atomic)
+    }
+}
+
+/// The smallest size that a window took. A side of zero has no known minimum.
+public struct SavedMinimum: Codable, Equatable {
+    public var window: WindowID
+    public var size: Size
+    /// The bundle identifier of the window's app, or its name if it has none. After a restart of the Mac, another app's
+    /// window can have the same number. A minimum without an app is not used.
+    public var app: String?
+
+    public init(window: WindowID, size: Size, app: String?) {
+        self.window = window
+        self.size = size
+        self.app = app
     }
 }
 
