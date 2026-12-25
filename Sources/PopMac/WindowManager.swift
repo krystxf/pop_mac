@@ -22,8 +22,6 @@ final class WindowManager {
     var maximized: [WindowID: Rect] = [:]
     /// The two most recently focused windows: [older, newer].
     private var prevFocused: [WindowID?] = [nil, nil]
-    /// The window that Pop Mac just focused. macOS takes a moment to report it, and the next key acts on it already.
-    private var activated: (id: WindowID, until: TimeInterval)?
     /// Each tiled window's frame from before it was tiled.
     private(set) var prevRect: [WindowID: Rect] = [:]
     private var pendingRestore: [WindowID: Rect] = [:]
@@ -156,8 +154,8 @@ final class WindowManager {
     private var unlisted: Set<WindowID> = []
     /// Windows whose check came due while their app was being asked for their frame.
     private var checkAfterAnswer: Set<WindowID> = []
-    /// For the end-to-end tests: the only apps whose windows Pop Mac manages, separated by commas.
-    private let onlyPIDs = ProcessInfo.processInfo.environment["POP_MAC_ONLY_PID"]?.split(separator: ",").compactMap { pid_t($0) }
+    /// For the end-to-end tests: the only app whose windows Pop Mac manages.
+    private let onlyPID = ProcessInfo.processInfo.environment["POP_MAC_ONLY_PID"].flatMap { pid_t($0) }
 
     init(settings: Settings) {
         self.settings = settings
@@ -340,7 +338,7 @@ final class WindowManager {
 
     private func addApp(_ app: NSRunningApplication, attempt: Int = 0) {
         guard let pid = Processes.pid(of: app), observers[pid] == nil, pid != ProcessInfo.processInfo.processIdentifier,
-              app.activationPolicy == .regular, !app.isTerminated, onlyPIDs?.contains(pid) != false
+              app.activationPolicy == .regular, !app.isTerminated, onlyPID == nil || pid == onlyPID
         else { return }
 
         guard let observer = AppObserver(app: app, pid: pid, handler: { [weak self] observer, event in
@@ -497,7 +495,6 @@ final class WindowManager {
     /// took focus last is still the focused one if it belongs to the app in front and the window
     /// server shows it in front of that app's other windows. Only otherwise is the app asked.
     func focusedWindow() -> ManagedWindow? {
-        if let activated, ProcessInfo.processInfo.systemUptime < activated.until, let window = windows[activated.id] { return window }
         guard let app = NSWorkspace.shared.frontmostApplication,
               let pid = Processes.pid(of: app),
               let observer = observers[pid]
@@ -1671,7 +1668,6 @@ final class WindowManager {
             scheduleStacksRefresh()
         }
         window.focus()
-        activated = (id, ProcessInfo.processInfo.systemUptime + 0.25)
         if moveCursor, settings.mouseCursorFollowsActiveWindow, let frame = currentFrame(of: id) {
             let point = settings.mouseCursorFocusLocation.point(in: frame)
             CGWarpMouseCursorPosition(CGPoint(x: point.x, y: point.y))

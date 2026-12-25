@@ -232,13 +232,12 @@ final class Session {
         app = try TestApp()
     }
 
-    /// Starts Pop Mac. It also manages the windows of `other`, if there is one.
-    func startPopMac(with other: TestApp? = nil) throws {
+    func startPopMac() throws {
         let process = Process()
         process.executableURL = E2E.binDir.appendingPathComponent("PopMac")
         var environment = ProcessInfo.processInfo.environment
         environment["POP_MAC_CONFIG_DIR"] = configDir.path
-        environment["POP_MAC_ONLY_PID"] = [app, other].compactMap { $0.map { String($0.pid) } }.joined(separator: ",")
+        environment["POP_MAC_ONLY_PID"] = String(app.pid)
         environment["POP_MAC_DEBUG"] = "1"
         process.environment = environment
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
