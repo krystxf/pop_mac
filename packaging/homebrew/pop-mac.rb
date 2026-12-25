@@ -25,5 +25,6 @@ cask "pop-mac" do
   caveats <<~EOS
     Pop Mac needs Accessibility access. macOS asks for it on the first start:
       System Settings > Privacy & Security > Accessibility
+    On macOS 27.3 and later, the list is named System & App Protection Override.
   EOS
 end

@@ -25,4 +25,5 @@ open /Applications/PopMac.app
 ```
 
 On the first start, allow Pop Mac in System Settings > Privacy & Security > Accessibility.
+On macOS 27.3 and later, the list is named **System & App Protection Override**.
 To update, run `brew upgrade --cask pop-mac`.
