@@ -22,6 +22,8 @@ final class WindowManager {
     var maximized: [WindowID: Rect] = [:]
     /// The two most recently focused windows: [older, newer].
     private var prevFocused: [WindowID?] = [nil, nil]
+    /// The window that Pop Mac just focused. macOS takes a moment to report it, and the next key acts on it already.
+    private var activated: (id: WindowID, until: TimeInterval)?
     /// Each tiled window's frame from before it was tiled.
     private(set) var prevRect: [WindowID: Rect] = [:]
     private var pendingRestore: [WindowID: Rect] = [:]
@@ -495,6 +497,7 @@ final class WindowManager {
     /// took focus last is still the focused one if it belongs to the app in front and the window
     /// server shows it in front of that app's other windows. Only otherwise is the app asked.
     func focusedWindow() -> ManagedWindow? {
+        if let activated, ProcessInfo.processInfo.systemUptime < activated.until, let window = windows[activated.id] { return window }
         guard let app = NSWorkspace.shared.frontmostApplication,
               let pid = Processes.pid(of: app),
               let observer = observers[pid]
@@ -1668,6 +1671,7 @@ final class WindowManager {
             scheduleStacksRefresh()
         }
         window.focus()
+        activated = (id, ProcessInfo.processInfo.systemUptime + 0.25)
         if moveCursor, settings.mouseCursorFollowsActiveWindow, let frame = currentFrame(of: id) {
             let point = settings.mouseCursorFocusLocation.point(in: frame)
             CGWarpMouseCursorPosition(CGPoint(x: point.x, y: point.y))
