@@ -154,8 +154,8 @@ final class WindowManager {
     private var unlisted: Set<WindowID> = []
     /// Windows whose check came due while their app was being asked for their frame.
     private var checkAfterAnswer: Set<WindowID> = []
-    /// For the end-to-end tests: the only app whose windows Pop Mac manages.
-    private let onlyPID = ProcessInfo.processInfo.environment["POP_MAC_ONLY_PID"].flatMap { pid_t($0) }
+    /// For the end-to-end tests: the only apps whose windows Pop Mac manages, separated by commas.
+    private let onlyPIDs = ProcessInfo.processInfo.environment["POP_MAC_ONLY_PID"]?.split(separator: ",").compactMap { pid_t($0) }
 
     init(settings: Settings) {
         self.settings = settings
@@ -338,7 +338,7 @@ final class WindowManager {
 
     private func addApp(_ app: NSRunningApplication, attempt: Int = 0) {
         guard let pid = Processes.pid(of: app), observers[pid] == nil, pid != ProcessInfo.processInfo.processIdentifier,
-              app.activationPolicy == .regular, !app.isTerminated, onlyPID == nil || pid == onlyPID
+              app.activationPolicy == .regular, !app.isTerminated, onlyPIDs?.contains(pid) != false
         else { return }
 
         guard let observer = AppObserver(app: app, pid: pid, handler: { [weak self] observer, event in

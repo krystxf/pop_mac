@@ -101,6 +101,9 @@ final class TestApp {
     /// Makes a window ignore every new frame for `seconds`, like a window of a busy app.
     func keepBusy(_ window: TestWindow, for seconds: Double) throws { try send("busy \(window.title) \(seconds)") }
 
+    /// Shows a sheet on a window, as a save dialog is, and gives it the focus. Its title is "Sheet".
+    func openSheet(on window: TestWindow) throws { try send("sheet \(window.title)") }
+
     /// The title of the key window, or "-".
     func keyWindow() throws -> String { try send("key") }
 
@@ -229,12 +232,13 @@ final class Session {
         app = try TestApp()
     }
 
-    func startPopMac() throws {
+    /// Starts Pop Mac. It also manages the windows of `other`, if there is one.
+    func startPopMac(with other: TestApp? = nil) throws {
         let process = Process()
         process.executableURL = E2E.binDir.appendingPathComponent("PopMac")
         var environment = ProcessInfo.processInfo.environment
         environment["POP_MAC_CONFIG_DIR"] = configDir.path
-        environment["POP_MAC_ONLY_PID"] = String(app.pid)
+        environment["POP_MAC_ONLY_PID"] = [app, other].compactMap { $0.map { String($0.pid) } }.joined(separator: ",")
         environment["POP_MAC_DEBUG"] = "1"
         process.environment = environment
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
