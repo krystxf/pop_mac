@@ -42,7 +42,9 @@ final class MouseMonitor {
     private func mouseDown() {
         stopPreview()
         downTime = Date()
-        grab.mouseDown(candidates: SpaceMover.isMoving ? [:] : windowsNearCursor())
+        let candidates = SpaceMover.isMoving ? [:] : windowsNearCursor()
+        manager?.noteMouseDown(on: candidates.keys)
+        grab.mouseDown(candidates: candidates)
     }
 
     /// True while the user drags a window, or its drop waits to be handled.

@@ -203,11 +203,25 @@ public final class Fork {
         }
     }
 
-    /// Moves the split so that both branches get at least their minimum length.
+    /// Moves the split so that both branches get at least their minimum length,
+    /// and a branch with a maximum length gets no more than that if the other one can take the rest.
     ///
     /// The fork keeps its ratio, so the split returns to it when space frees up.
     /// If the minimums cannot both fit, the space is shared in proportion to them.
+    /// Minimums win over maximums.
     private func constrainedSplit(_ split: Double, total: Double, gapHalf: Double, right: Node) -> Double {
+        var split = split
+        let maxLeft = forest.maximumLength(of: left, horizontal: isHorizontal, depth: depth)
+        let maxRight = forest.maximumLength(of: right, horizontal: isHorizontal, depth: depth)
+        if maxLeft.isFinite || maxRight.isFinite {
+            // Splits from `rightFull` to `leftFull` give neither branch more than its maximum.
+            // If both maximums together are too small for the fork, the left branch gets its
+            // maximum and the right one the rest, so the windows sit side by side.
+            let leftFull = maxLeft + gapHalf
+            let rightFull = total - maxRight - gapHalf
+            split = (rightFull <= leftFull ? min(max(split, rightFull), leftFull) : leftFull).rounded()
+        }
+
         let minLeft = forest.minimumLength(of: left, horizontal: isHorizontal)
         let minRight = forest.minimumLength(of: right, horizontal: isHorizontal)
         guard minLeft > 0 || minRight > 0 else { return split }

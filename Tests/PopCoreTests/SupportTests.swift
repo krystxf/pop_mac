@@ -135,4 +135,46 @@ struct SupportTests {
         let blocked = Grid.change(Rect(0, 0, 640, 384), cell: cell, dx: -1, dy: 0, dw: 0, dh: 0, monitors: [monitor])
         #expect(blocked == Rect(0, 0, 640, 384))
     }
+
+    @Test func aMouseResizeKeepsTheOppositeCorner() {
+        let original = Rect(100, 100, 600, 800)
+        #expect(Geom.isMouseResize(from: original, to: Rect(100, 100, 700, 900)))
+        #expect(Geom.isMouseResize(from: original, to: Rect(50, 100, 650, 800)))
+        #expect(Geom.isMouseResize(from: original, to: Rect(50, 50, 650, 850)))
+    }
+
+    @Test func aMouseResizeOfAWindowThatKeepsItsAspectRatioKeepsOneEdge() {
+        // The iOS Simulator keeps its left edge and its vertical center.
+        #expect(Geom.isMouseResize(from: Rect(-255, -1347, 611, 1285), to: Rect(-255, -1401, 665, 1392)))
+        #expect(Geom.isMouseResize(from: Rect(-251, -1409, 665, 1392), to: Rect(-251, -1234, 488, 1042)))
+    }
+
+    @Test func aMoveIsNoResize() {
+        let original = Rect(100, 100, 600, 800)
+        #expect(!Geom.isMouseResize(from: original, to: Rect(400, 300, 600, 800)))
+        // Straight down: the window keeps its left and right edges, and its size.
+        #expect(!Geom.isMouseResize(from: original, to: Rect(100, 400, 600, 800)))
+        // macOS changed the size during the drag.
+        #expect(!Geom.isMouseResize(from: original, to: Rect(400, 300, 500, 700)))
+        // Straight down to a smaller display, which made the window shorter.
+        #expect(!Geom.isMouseResize(from: original, to: Rect(100, 1200, 600, 600), staysOnDisplay: false))
+    }
+
+    @Test func theSimulatorChoosesItsHeightWhenTheMouseDragsItsRightEdge() {
+        // Smaller: it keeps its vertical center, far from the cursor.
+        let smaller = Geom.sidesChosenByTheWindow(from: Rect(4, 44, 611, 1285), to: Rect(4, 199, 455, 975), cursor: Point(455, 686))
+        #expect(!smaller.width && smaller.height)
+        // Larger: the menu bar stops its top edge after a few points.
+        let larger = Geom.sidesChosenByTheWindow(from: Rect(4, 48, 455, 977), to: Rect(4, 45, 611, 1285), cursor: Point(857, 536))
+        #expect(!larger.width && larger.height)
+    }
+
+    @Test func theMouseChoosesTheSizeOfANormalWindow() {
+        // From the bottom-right corner.
+        let corner = Geom.sidesChosenByTheWindow(from: Rect(0, 0, 500, 400), to: Rect(0, 0, 600, 500), cursor: Point(600, 500))
+        #expect(!corner.width && !corner.height)
+        // With ⌥, both edges move, but the cursor holds one of them.
+        let centered = Geom.sidesChosenByTheWindow(from: Rect(100, 0, 500, 400), to: Rect(50, 0, 600, 400), cursor: Point(650, 200))
+        #expect(!centered.width && !centered.height)
+    }
 }

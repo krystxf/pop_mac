@@ -27,7 +27,20 @@ final class WindowAnimator: @unchecked Sendable {
         var current: Rect
         /// The size that the window keeps while it slides, once its app turned out to be slow to resize.
         var heldSize: Size?
+        /// The width and the height that the window kept on the way, so they stay until the end.
+        var keptWidth: Double?
+        var keptHeight: Double?
+        /// True once a resize step showed whether the window takes new widths, or new heights.
+        var checkedWidth = false
+        var checkedHeight = false
         let done: @MainActor () -> Void
+
+        var keepsSize: Bool { keptWidth != nil || keptHeight != nil }
+
+        /// The frame that the window lands on if it keeps the width or height it kept on the way.
+        var landing: Rect {
+            Rect(to.x, to.y, keptWidth ?? to.width, keptHeight ?? to.height)
+        }
     }
 
     private struct State {
@@ -37,6 +50,8 @@ final class WindowAnimator: @unchecked Sendable {
         var serial = 0
         /// How long each app takes for a resize, in seconds, averaged over its recent resizes.
         var resizeTime: [pid_t: Double] = [:]
+        /// Runs on the main thread when a gliding window turns out to keep its width or height.
+        var sizeKept: (@MainActor (WindowID) -> Void)?
     }
 
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
@@ -60,11 +75,20 @@ final class WindowAnimator: @unchecked Sendable {
         let pid = window.pid
         let start = state.withLockUnchecked { state -> Bool in
             state.serial += 1
-            let from = state.animations[window.id]?.current ?? from
-            state.animations[window.id] = Animation(
+            let previous = state.animations[window.id]
+            let from = previous?.current ?? from
+            var animation = Animation(
                 serial: state.serial, element: window.element, pid: pid, from: from, to: to,
                 start: CACurrentMediaTime(), duration: duration, current: from, heldSize: nil, done: done
             )
+            // What the window showed on the way to its last target holds on the way to this one.
+            if let previous {
+                animation.keptWidth = previous.keptWidth
+                animation.keptHeight = previous.keptHeight
+                animation.checkedWidth = previous.checkedWidth
+                animation.checkedHeight = previous.checkedHeight
+            }
+            state.animations[window.id] = animation
             return state.running.insert(pid).inserted
         }
         guard start else { return }
@@ -85,6 +109,19 @@ final class WindowAnimator: @unchecked Sendable {
     @MainActor
     func target(of id: WindowID) -> Rect? {
         state.withLockUnchecked { $0.animations[id]?.to }
+    }
+
+    /// The frame that a moving window lands on: its target, but with the width or height that
+    /// the window kept on the way. Nil if it is not moving.
+    @MainActor
+    func landing(of id: WindowID) -> Rect? {
+        state.withLockUnchecked { $0.animations[id]?.landing }
+    }
+
+    /// Sets what runs on the main thread when a gliding window turns out to keep its width or height.
+    @MainActor
+    func onSizeKept(_ handler: @escaping @MainActor (WindowID) -> Void) {
+        state.withLockUnchecked { $0.sizeKept = handler }
     }
 
     /// Steps every animation of one app until none is left.
@@ -110,8 +147,12 @@ final class WindowAnimator: @unchecked Sendable {
                 guard state.withLockUnchecked({ $0.animations[id]?.serial == animation.serial }) else { continue }
                 let progress = animation.duration > 0 ? min(1, (now - animation.start) / animation.duration) : 1
                 var rect = progress >= 1 ? animation.to : mix(animation.from, animation.to, Motion.ease(progress))
+                var keptSize = false
                 if progress >= 1 {
-                    AX.setFrame(animation.element, rect)
+                    // A window that kept its size lands with it. Asked for the target's size, the iOS Simulator
+                    // refuses it, and centres itself in it a moment later, after its position was set.
+                    let landsWithItsSize = animation.keepsSize && stillKeepsSize(animation)
+                    AX.setFrame(animation.element, landsWithItsSize ? animation.landing : rect)
                 } else {
                     if slowApp, animation.heldSize == nil, rect.size != animation.from.size {
                         animation.heldSize = heldSize(animation)
@@ -120,8 +161,14 @@ final class WindowAnimator: @unchecked Sendable {
                         rect.width = size.width
                         rect.height = size.height
                     }
+                    if let width = animation.keptWidth { rect.width = width }
+                    if let height = animation.keptHeight { rect.height = height }
                     if let time = step(animation.element, from: animation.current, to: rect) {
                         learn(time, of: pid)
+                        keptSize = checkSize(&animation, step: &rect)
+                    } else if animation.keepsSize, rect.x == animation.current.x, rect.y == animation.current.y {
+                        // Puts back a window that centred itself in a size it refused, a moment after it was sent.
+                        AX.setPosition(animation.element, CGPoint(x: rect.x, y: rect.y))
                     }
                 }
 
@@ -130,7 +177,12 @@ final class WindowAnimator: @unchecked Sendable {
                     if progress >= 1 { return state.animations.removeValue(forKey: id)?.done }
                     state.animations[id]?.current = rect
                     state.animations[id]?.heldSize = animation.heldSize
-                    return nil
+                    state.animations[id]?.keptWidth = animation.keptWidth
+                    state.animations[id]?.keptHeight = animation.keptHeight
+                    state.animations[id]?.checkedWidth = animation.checkedWidth
+                    state.animations[id]?.checkedHeight = animation.checkedHeight
+                    guard keptSize, let handler = state.sizeKept else { return nil }
+                    return { handler(id) }
                 }
                 if let done { finished.append(done) }
             }
@@ -163,6 +215,47 @@ final class WindowAnimator: @unchecked Sendable {
             AX.setPosition(element, CGPoint(x: to.x, y: to.y))
         }
         return time
+    }
+
+    /// Checks a resize step of a glide. Returns true if the window turned out to keep its width or height.
+    ///
+    /// A side is checked at the first step that asks for a length `MaximumSizes.minimumGap` or more
+    /// away from where the glide started: a terminal rounds a smaller change to whole character cells,
+    /// and would look as if it kept its size. A window that kept a side keeps it until the end of the
+    /// glide, and is not asked for another length on that side again. The iOS Simulator keeps its own
+    /// size, and centres itself in each size that it is sent, so it jumped at every step.
+    private func checkSize(_ animation: inout Animation, step rect: inout Rect) -> Bool {
+        let from = animation.from
+        let checksWidth = !animation.checkedWidth && abs(rect.width - from.width) >= MaximumSizes.minimumGap
+        let checksHeight = !animation.checkedHeight && abs(rect.height - from.height) >= MaximumSizes.minimumGap
+        guard checksWidth || checksHeight, let size = AX.size(animation.element) else { return false }
+        var kept = false
+        if checksWidth {
+            animation.checkedWidth = true
+            if abs(size.width - from.width) <= 1 {
+                animation.keptWidth = from.width
+                rect.width = from.width
+                kept = true
+            }
+        }
+        if checksHeight {
+            animation.checkedHeight = true
+            if abs(size.height - from.height) <= 1 {
+                animation.keptHeight = from.height
+                rect.height = from.height
+                kept = true
+            }
+        }
+        if kept { AX.setPosition(animation.element, CGPoint(x: rect.x, y: rect.y)) }
+        return kept
+    }
+
+    /// True if a window that kept its size on the way still has it. An app that takes sizes a moment
+    /// after they are sent has taken one since, and gets the whole target.
+    private func stillKeepsSize(_ animation: Animation) -> Bool {
+        guard let size = AX.size(animation.element) else { return true }
+        return (animation.keptWidth.map { abs(size.width - $0) <= 1 } ?? true)
+            && (animation.keptHeight.map { abs(size.height - $0) <= 1 } ?? true)
     }
 
     /// The size that a window of a slow app keeps while it slides.
