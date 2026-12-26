@@ -595,6 +595,83 @@ struct AutoTilerTests {
         #expect(env.rects[2] == Rect(1600, 0, 1000, 800))
         #expect(env.rects[1] == Rect(0, 0, 1600, 1000))
     }
+
+    /// Opens window 3 alone on a second display, narrower than its tile, like System Settings.
+    private func openNarrowWindowOnSecondDisplay(workArea: Rect = Rect(1600, 0, 1000, 800)) -> WorkspaceKey {
+        let other = WorkspaceKey(monitor: 2, space: 1)
+        env.screens[2] = workArea
+        env.rects[3] = Rect(1700, 100, 400, 300)
+        env.keys[3] = other
+        tiler.autoTile(3, ignoreFocus: true)
+        #expect(env.rects[3] == workArea)
+        env.rects[3] = Rect(workArea.x, workArea.y, 400, workArea.height)
+        return other
+    }
+
+    @Test func dropBesideNarrowWindowOnOtherDisplayMovesThere() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        let other = openNarrowWindowOnSecondDisplay()
+        // The cursor is in window 3's tile, right of the window.
+        let cursor = Point(2500, 400)
+        #expect(tiler.dropPreview(2, cursor: cursor, key: other) == .init(area: Rect(2100, 0, 500, 800)))
+        tiler.onDrop(2, cursor: cursor, key: other)
+        #expect(env.rects[1] == Rect(0, 0, 1600, 1000))
+        #expect(env.rects[3] == Rect(1600, 0, 500, 800))
+        #expect(env.rects[2] == Rect(2100, 0, 500, 800))
+    }
+
+    @Test func dropOutsideTilesOnOtherDisplayLandsOnNearestTile() {
+        env.open(tiler, 1)
+        // The work area of the second display starts below its menu bar.
+        let other = openNarrowWindowOnSecondDisplay(workArea: Rect(1600, 24, 1000, 776))
+        // Drop window 1, the only window of its display, on the menu bar above window 3.
+        tiler.onDrop(1, cursor: Point(2300, 10), key: other)
+        #expect(env.rects[1] == Rect(1600, 24, 1000, 388))
+        #expect(env.rects[3] == Rect(1600, 412, 1000, 388))
+    }
+
+    @Test func dropBesideNarrowWindowOnSameDisplayLandsOnIt() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        env.open(tiler, 3)
+        // Window 1 is narrower than its tile on the left half.
+        env.rects[1] = Rect(0, 0, 400, 1000)
+        // Drop window 3 near the top of window 1's tile, right of the window.
+        tiler.onDrop(3, cursor: Point(700, 100), key: env.key)
+        #expect(env.rects[3] == Rect(0, 0, 800, 500))
+        #expect(env.rects[1] == Rect(0, 500, 800, 500))
+        #expect(env.rects[2] == Rect(800, 0, 800, 1000))
+    }
+
+    @Test func dropOnTheTabBarOfAStackShowsAndSplitsTheWholeTile() {
+        env.open(tiler, 1)
+        let other = openNarrowWindowOnSecondDisplay()
+        tiler.toggleStacking(3)
+        #expect(env.rects[3] == Rect(1600, 24, 1000, 776))
+        // Both cursors are on the tab bar. Measured without the bar, the first one is nearest to the top.
+        #expect(tiler.dropPreview(1, cursor: Point(1620, 22), key: other) == .init(area: Rect(1600, 0, 500, 800)))
+        let right = Point(2590, 12)
+        #expect(tiler.dropPreview(1, cursor: right, key: other) == .init(area: Rect(2100, 0, 500, 800)))
+        tiler.onDrop(1, cursor: right, key: other)
+        #expect(env.rects[1] == Rect(2100, 0, 500, 800))
+        // A stack of one window becomes a plain window.
+        #expect(env.rects[3] == Rect(1600, 0, 500, 800))
+    }
+
+    @Test func stackDropBesideNarrowWindowOnOtherDisplayMovesThere() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        tiler.toggleStacking(2)
+        env.open(tiler, 4)
+        let stack = tiler.findStack(4)!.stack
+        let other = openNarrowWindowOnSecondDisplay()
+        tiler.onDrop(stack, cursor: Point(2500, 400), key: other, merge: false)
+        #expect(env.stacks.map(\.entities) == [[2, 4]])
+        #expect(env.rects[1] == Rect(0, 0, 1600, 1000))
+        #expect(env.rects[3] == Rect(1600, 0, 500, 800))
+        #expect(env.rects[4] == Rect(2100, 24, 500, 776))
+    }
 }
 
 struct SplitPositionTests {

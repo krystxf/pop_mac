@@ -40,6 +40,12 @@ jobs:
           sw_vers
           system_profiler SPDisplaysDataType | grep -E "Resolution|Main Display" || true
 
+      # The Dock changes its size when an app starts, and the work area with it, while a test measures it.
+      - name: Hide the Dock
+        run: |
+          defaults write com.apple.dock autohide -bool true
+          killall Dock
+
       - name: Build
         run: swift build --build-tests
 
