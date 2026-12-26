@@ -23,6 +23,10 @@ import AppKit
 //     unhide                   shows the app again
 //     busy <title> <seconds>   makes the window ignore every new frame for that long, like a window
 //                              of an app that is too busy to resize it
+//     keep <title> w h         makes the window keep a content size of w h, as the iOS Simulator
+//                              does: it takes no other size, and centers itself vertically in a
+//                              frame that it is asked for
+//     asks <title>             answers how many other sizes a window that keeps its size was asked for
 //     area                     answers the work area of the main display: x y w h,
 //                              in top-left-origin coordinates
 //
@@ -54,6 +58,9 @@ final class TestApp {
     /// The aspect ratios that windows keep, by title.
     private var ratios: [String: NSSize] = [:]
     private var refits: [String: Timer] = [:]
+    /// The frame sizes that windows keep, by title, and how many other sizes they were asked for.
+    private var kept: [String: NSSize] = [:]
+    private var asks: [String: Int] = [:]
 
     private var screen: NSScreen { NSScreen.screens[0] }
 
@@ -77,6 +84,10 @@ final class TestApp {
             windows[title] = window
             NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.scheduleRefit(title) }
+            }
+            // Without a queue, the size goes back before the resize returns, as with the iOS Simulator.
+            NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.keepSize(title) }
             }
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -140,6 +151,18 @@ final class TestApp {
             guard words.count > 2, let seconds = Double(words[2]) else { return "error: busy needs seconds" }
             window.busyUntil = Date().addingTimeInterval(seconds)
             return "ok"
+        case "keep":
+            guard let window = windows[title] else { return "error: no window \(title)" }
+            let numbers = words.dropFirst(2).compactMap(Double.init)
+            guard numbers.count == 2, numbers.allSatisfy({ $0 > 0 }) else { return "error: keep needs w h" }
+            kept[title] = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: numbers[0], height: numbers[1])).size
+            keepSize(title)
+            // Taking the size now is no ask.
+            asks[title] = 0
+            return "ok"
+        case "asks":
+            guard let count = asks[title] else { return "error: \(title) keeps no size" }
+            return String(count)
         case "area":
             // This app runs an event loop, so its screens are current, unlike the test process's.
             let area = screen.visibleFrame
@@ -155,6 +178,14 @@ final class TestApp {
         default:
             return "error: unknown command \(command)"
         }
+    }
+
+    /// Puts a window that keeps its size back to that size, centered vertically in the frame that it got.
+    private func keepSize(_ title: String) {
+        guard let window = windows[title], let size = kept[title], window.frame.size != size else { return }
+        asks[title, default: 0] += 1
+        let frame = window.frame
+        window.setFrame(NSRect(x: frame.minX, y: frame.midY - size.height / 2, width: size.width, height: size.height), display: true)
     }
 
     /// Fits a window to its aspect ratio a moment after its last resize.

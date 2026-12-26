@@ -11,6 +11,7 @@ final class FakeEnv: TilingEnvironment {
     var keys: [WindowID: WorkspaceKey] = [:]
     var focusHistory: [WindowID] = []
     var minimums: [WindowID: Size] = [:]
+    var maximums = MaximumSizes()
 
     func workArea(_ monitor: MonitorID) -> Rect? { screens[monitor] }
     func windowRect(_ window: WindowID) -> Rect? { rects[window] }
@@ -24,6 +25,9 @@ final class FakeEnv: TilingEnvironment {
         rects.filter { $0.value.contains(point) && keys[$0.key] == key }.map(\.key)
     }
     func minimumSize(_ window: WindowID) -> Size? { minimums[window] }
+    func maximumLength(_ window: WindowID, horizontal: Bool, depth: Double) -> Double? {
+        maximums.maximumLength(window, horizontal: horizontal, depth: depth)
+    }
     var stacks: [StackNode] = []
     func updateStacks(_ stacks: [StackNode]) { self.stacks = stacks }
     var moved: [WindowID] = []
@@ -570,6 +574,66 @@ struct AutoTilerTests {
         env.open(tiler, 1)
         env.open(tiler, 2)
         #expect(env.rects[1]!.width == 800)
+    }
+
+    /// Lets a window keep a narrower frame than its tile, like System Settings, and tiles its tree again.
+    private func learnMaximumWidth(_ id: WindowID, _ width: Double) {
+        let tile = env.rects[id]!
+        let learned = env.maximums.learn(id, frame: Rect(tile.x, tile.y, width, tile.height), tile: tile)
+        #expect(learned)
+        tiler.reflow(id)
+    }
+
+    @Test func maximumWidthLeavesTheRestToTheSibling() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        learnMaximumWidth(1, 500)
+        #expect(env.rects[1] == Rect(0, 0, 500, 1000))
+        #expect(env.rects[2] == Rect(500, 0, 1100, 1000))
+        // Alone, the window keeps the whole display: no other window can use it.
+        tiler.detachWindow(2)
+        #expect(env.rects[1] == Rect(0, 0, 1600, 1000))
+        env.open(tiler, 2)
+        #expect(env.rects[1] == Rect(0, 0, 500, 1000))
+        #expect(env.rects[2] == Rect(500, 0, 1100, 1000))
+    }
+
+    @Test func maximumWidthOfRightBranchMovesTheSplitRight() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        learnMaximumWidth(2, 500)
+        #expect(env.rects[1] == Rect(0, 0, 1100, 1000))
+        #expect(env.rects[2] == Rect(1100, 0, 500, 1000))
+    }
+
+    @Test func maximumWidthInAColumnKeepsTheColumnWidth() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        env.open(tiler, 3)
+        // Window 3, below window 2, can use the width that window 2 leaves.
+        learnMaximumWidth(2, 500)
+        #expect(env.rects[1] == Rect(0, 0, 800, 1000))
+        #expect(env.rects[2] == Rect(800, 0, 800, 500))
+        #expect(env.rects[3] == Rect(800, 500, 800, 500))
+    }
+
+    @Test func maximumsTooSmallForTheDisplayPutTheWindowsSideBySide() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        learnMaximumWidth(2, 400)
+        learnMaximumWidth(1, 500)
+        // Neither window can use the rest of the display. It stays empty beside window 2.
+        #expect(env.rects[1] == Rect(0, 0, 500, 1000))
+        #expect(env.rects[2] == Rect(500, 0, 1100, 1000))
+    }
+
+    @Test func minimumWinsOverMaximum() {
+        env.open(tiler, 1)
+        env.open(tiler, 2)
+        env.minimums[1] = Size(width: 700, height: 0)
+        learnMaximumWidth(1, 500)
+        #expect(env.rects[1] == Rect(0, 0, 700, 1000))
+        #expect(env.rects[2] == Rect(700, 0, 900, 1000))
     }
 
     @Test func replaceKeepsTheTile() {

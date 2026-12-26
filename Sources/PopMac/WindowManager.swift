@@ -65,8 +65,12 @@ final class WindowManager {
     /// Knows the windows that do not take their tile: they keep a size of their own, such as
     /// the Android emulator, or they are larger than the tile.
     private var keeper = TileKeeper()
+    /// How wide or tall windows can get, like System Settings, which has a maximum width.
+    private var maximumSizes = MaximumSizes()
     /// When Pop Mac last moved each window, so the window's own move events can be ignored.
     private var lastSet: [WindowID: Date] = [:]
+    /// When the mouse last went down on each window.
+    private var lastClicked: [WindowID: Date] = [:]
     /// The tile that each window last received.
     private var lastApplied: [WindowID: Rect] = [:]
     /// The windows behind a gliding stack's selected tab, with their tiles. They arrive when the selected window does.
@@ -166,6 +170,8 @@ final class WindowManager {
     func start() {
         AX.setDefaultTimeout()
         AX.onRecovery = { [weak self] pid in self?.appRecovered(pid) }
+        // The outline of a gliding window that keeps its size shrinks to the window.
+        animator.onSizeKept { [weak self] _ in self?.scheduleHint() }
         applyStyles()
         // An app raises its window when the user clicks it. The outline and the tab bar follow,
         // the tab bar last, so the outline's glass never covers it.
@@ -902,16 +908,24 @@ final class WindowManager {
     /// Decides about a tiled window at `frame`, and acts on it. Returns true if its tree needs a new layout.
     private func judge(_ window: ManagedWindow, frame: Rect, tile: Rect, noticed: Date) -> Bool {
         let id = window.id
-        let sinceSet = max(0, noticed.timeIntervalSince(lastSet[id] ?? .distantPast))
+        // After a click, the change may be the user's, as the zoom of a double-click on the title bar. It is no answer.
+        let sinceSet = wasClickedSinceSet(id) ? .infinity : max(0, noticed.timeIntervalSince(lastSet[id] ?? .distantPast))
         switch keeper.check(id, frame: frame, tile: tile, sinceSet: sinceSet, now: ProcessInfo.processInfo.systemUptime) {
         case .inPlace:
-            if frame.approximatelyEquals(tile, tolerance: 2) { forgetMinimum(id, accepted: frame) }
+            if frame.approximatelyEquals(tile, tolerance: 2) {
+                forgetMinimum(id, accepted: frame)
+                maximumSizes.observe(id, frame: frame, tile: tile)
+            }
         case .place:
+            // A slow app can grow its window after Pop Mac took it for one that cannot grow.
+            if maximumSizes.observe(id, frame: frame, tile: tile) { return true }
             Log.debug("window \(id) is at \(frame), not in its tile \(tile); moving it there")
             place(window, in: tile)
         case .keepsOwnSize:
             Log.debug("window \(id) keeps its own frame \(frame) in its tile \(tile)")
-            if keeper.neverTookTile(id, tile: tile) { scheduleSecondLook(id, tile: tile) }
+            // The window of a busy app looks the same. Its size counts as a maximum when no second look is left.
+            if keeper.neverTookTile(id, tile: tile), scheduleSecondLook(id, tile: tile) { return false }
+            return learnMaximum(id, tile: tile, frame: frame)
         case .refuses:
             // A window that is larger than its tile gets a tile that fits, and its neighbors the rest.
             if learnMinimum(id, target: tile, frame: frame) {
@@ -932,7 +946,9 @@ final class WindowManager {
                 let atOrigin = abs(frame.x - tile.x) <= 2 && abs(frame.y - tile.y) <= 2
                 return atOrigin && width && height && (frame.width > tile.width + 2 || frame.height > tile.height + 2)
             } ?? false
-            if !atMinimum { scheduleSecondLook(id, tile: tile) }
+            if !atMinimum, scheduleSecondLook(id, tile: tile) { return false }
+            // System Settings is a few points taller than its tile, and has a maximum width.
+            return learnMaximum(id, tile: tile, frame: frame)
         case .givesUp:
             Log.info("window \(id) keeps leaving its tile; it stays at \(frame)")
         }
@@ -940,16 +956,17 @@ final class WindowManager {
     }
 
     /// Moves a window to its tile, and checks its frame when it arrives.
-    /// Plans one more try to put a window in `tile`, which it did not take.
-    private func scheduleSecondLook(_ id: WindowID, tile: Rect) {
+    /// Plans one more try to put a window in `tile`, which it did not take. Returns false if it needs none.
+    private func scheduleSecondLook(_ id: WindowID, tile: Rect) -> Bool {
         // A window that moved since it got the tile was not too busy: its app answered with this
         // frame, as a terminal does, whose size is a whole number of characters.
         // Neither was a window that kept this frame in its tile before: that size is its own.
         if let before = beforeTile[id], before.tile == tile, let now = Displays.onScreenFrame(of: id),
-           before.kept || !now.approximatelyEquals(before.frame, tolerance: 2) { return }
+           before.kept || !now.approximatelyEquals(before.frame, tolerance: 2) { return false }
         let count = lookedAgain[id].flatMap { $0.tile == tile ? $0.count : nil } ?? 0
-        guard count < 2 else { return }
+        guard count < 2 else { return false }
         secondLooks[id] = (ProcessInfo.processInfo.systemUptime + (count == 0 ? 2 : 8), .ownSize(tile: tile))
+        return true
     }
 
     /// Asks the apps of windows that kept a wrong size once more, now that they had time.
@@ -1100,9 +1117,11 @@ final class WindowManager {
             detach()
         }
         lastSet.removeValue(forKey: id)
+        lastClicked.removeValue(forKey: id)
         lastApplied.removeValue(forKey: id)
         minimumSizes.removeValue(forKey: id)
         keeper.forget(id)
+        maximumSizes.forget(id)
         secondLooks.removeValue(forKey: id)
         lookedAgain.removeValue(forKey: id)
         probedMinimums.removeValue(forKey: id)
@@ -1717,7 +1736,7 @@ final class WindowManager {
               NSWorkspace.shared.frontmostApplication.flatMap(Processes.pid(of:)) == window.pid,
               // The window server knows the frame without asking the app, which may be busy.
               // A window that glides to a new frame has its outline glide there too.
-              var frame = Displays.onScreenFrame(of: id).map({ animator.target(of: id) ?? $0 }), !window.isFullscreen
+              var frame = Displays.onScreenFrame(of: id).map({ animator.landing(of: id) ?? $0 }), !window.isFullscreen
         else { return false }
         // A hidden outline waits for its window to arrive, instead of appearing around an empty tile.
         if animator.target(of: id) != nil, !hint.surrounds(id) { return false }
@@ -2000,6 +2019,19 @@ final class WindowManager {
         (lastSet[id] ?? .distantPast) > date
     }
 
+    /// Records that the mouse went down on the windows.
+    func noteMouseDown(on ids: some Sequence<WindowID>) {
+        let now = Date()
+        for id in ids {
+            lastClicked[id] = now
+        }
+    }
+
+    /// True if the mouse went down on the window since Pop Mac last moved it.
+    private func wasClickedSinceSet(_ id: WindowID) -> Bool {
+        (lastClicked[id] ?? .distantPast) > (lastSet[id] ?? .distantPast)
+    }
+
     /// Handles the end of a mouse drag or resize of a window.
     ///
     /// - Parameters:
@@ -2012,8 +2044,16 @@ final class WindowManager {
         if current.approximatelyEquals(original, tolerance: 1) { return }
         Log.debug("grab end \(id): \(original) -> \(current)")
         maximized.removeValue(forKey: id)
-        // The window took this size, so it is not too small for it.
+        // The window took this size, so it is not too small or too large for it.
         forgetMinimum(id, accepted: current)
+        let staysOnDisplay = Displays.display(for: current, in: displays)?.id == Displays.display(for: original, in: displays)?.id
+        let resized = Geom.isMouseResize(from: original, to: current, staysOnDisplay: staysOnDisplay)
+        if resized {
+            let chosen = Geom.sidesChosenByTheWindow(from: original, to: current, cursor: cursor)
+            maximumSizes.resized(id, frame: current, tile: lastApplied[id] ?? original, chosen: chosen)
+        } else {
+            maximumSizes.observe(id, frame: current, tile: lastApplied[id] ?? original)
+        }
 
         guard let autoTiler else {
             if settings.snapToGrid { snap(window) }
@@ -2021,13 +2061,7 @@ final class WindowManager {
         }
         guard autoTiler.isAttached(id) else { return }
 
-        // A mouse resize keeps the corner opposite the grabbed one in place, so one
-        // horizontal and one vertical edge stay put. In a move every edge moves, even
-        // when macOS changes the window's size during the drag.
-        let near = { (a: Double, b: Double) in abs(a - b) <= 2 }
-        let isResize = (near(current.x, original.x) || near(current.maxX, original.maxX))
-            && (near(current.y, original.y) || near(current.maxY, original.maxY))
-        if isResize {
+        if resized {
             autoTiler.resizeByMouse(id, from: original, to: current)
         } else {
             guard let display = Displays.display(at: cursor, in: displays) else { return }
@@ -2061,6 +2095,10 @@ extension WindowManager: @preconcurrency TilingEnvironment {
 
     func minimumSize(_ window: WindowID) -> Size? {
         minimumSizes[window]
+    }
+
+    func maximumLength(_ window: WindowID, horizontal: Bool, depth: Double) -> Double? {
+        maximumSizes.maximumLength(window, horizontal: horizontal, depth: depth)
     }
 
     func workArea(_ monitor: MonitorID) -> Rect? {
@@ -2125,6 +2163,8 @@ extension WindowManager: @preconcurrency TilingEnvironment {
                 target.x += ((target.width - maxWidth) / 2).rounded()
                 target.width = maxWidth
             }
+            // A window gets no more of its tile than it takes, so it does not fight its frame on the way there.
+            target = maximumSizes.fit(id, in: target)
             if lastApplied[id] != target {
                 beforeTile[id] = Displays.onScreenFrame(of: id).map { frame in
                     let kept = lastApplied[id].map { keeper.keepsOwnSize(id, frame: frame, tile: $0) } ?? false
@@ -2230,6 +2270,13 @@ extension WindowManager: @preconcurrency TilingEnvironment {
         guard size != old else { return false }
         Log.debug("window \(id) needs at least \(size.width) x \(size.height)")
         minimumSizes[id] = size
+        return true
+    }
+
+    /// Records the size that a window kept inside a larger tile. Returns true if it is new.
+    private func learnMaximum(_ id: WindowID, tile: Rect, frame: Rect) -> Bool {
+        guard maximumSizes.learn(id, frame: frame, tile: tile) else { return false }
+        Log.debug("window \(id) takes at most \(frame.width) x \(frame.height) of its tile \(tile)")
         return true
     }
 

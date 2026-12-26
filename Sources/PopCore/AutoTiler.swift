@@ -20,6 +20,10 @@ public protocol TilingEnvironment: AnyObject {
     func applyLayout(_ moves: [(WindowID, Rect)])
     /// The smallest size that a window accepts, if known.
     func minimumSize(_ window: WindowID) -> Size?
+    /// The largest length that a window takes along an axis, at a depth across it, if known.
+    ///
+    /// - Parameter horizontal: True for the largest width at the height `depth`, false for the largest height at the width `depth`.
+    func maximumLength(_ window: WindowID, horizontal: Bool, depth: Double) -> Double?
     /// Called after the stacks changed, with every stack in the forest.
     func updateStacks(_ stacks: [StackNode])
 }
@@ -39,6 +43,7 @@ public final class AutoTiler {
         self.env = env
         forest.gapInner = gapInner
         forest.minimumSize = { [unowned env] in env.minimumSize($0) }
+        forest.maximumLength = { [unowned env] in env.maximumLength($0, horizontal: $1, depth: $2) }
     }
 
     public var attached: [WindowID: Fork] { forest.attached }

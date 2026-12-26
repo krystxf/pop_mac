@@ -45,6 +45,9 @@ public final class Forest {
     /// The smallest size that a window accepts, if known.
     public var minimumSize: ((WindowID) -> Size?)?
 
+    /// The largest length that a window takes along an axis, at a depth across it, if known.
+    public var maximumLength: ((WindowID, _ horizontal: Bool, _ depth: Double) -> Double?)?
+
     private var nextID = 1
 
     public init() {}
@@ -207,6 +210,27 @@ public final class Forest {
                 return left + rightLength + (left > 0 || rightLength > 0 ? gapInner : 0)
             }
             return max(left, rightLength)
+        }
+    }
+
+    /// The largest length that a node takes along an axis, at `depth` across the axis.
+    ///
+    /// A node that can grow without a limit returns infinity.
+    func maximumLength(of node: Node, horizontal: Bool, depth: Double) -> Double {
+        switch node {
+        case let .window(window):
+            return maximumLength?(window, horizontal, depth) ?? .infinity
+        case let .stack(stack):
+            // The stacked windows share the tile below the tab bar. The largest of them fills it.
+            let windowDepth = horizontal ? depth - tabHeight : depth
+            let length = stack.entities.map { maximumLength(of: .window($0), horizontal: horizontal, depth: windowDepth) }.max() ?? .infinity
+            return horizontal ? length : length + tabHeight
+        case let .fork(fork):
+            guard let right = fork.right else { return maximumLength(of: fork.left, horizontal: horizontal, depth: depth) }
+            // Across the axis, the branches share the depth, and their parts of it are not known yet.
+            guard fork.isHorizontal == horizontal else { return .infinity }
+            return maximumLength(of: fork.left, horizontal: horizontal, depth: depth)
+                + maximumLength(of: right, horizontal: horizontal, depth: depth) + gapInner
         }
     }
 

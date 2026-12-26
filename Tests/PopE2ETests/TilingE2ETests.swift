@@ -392,6 +392,63 @@ struct TilingE2ETests {
         #expect(down.inset(by: -1).contains(inDown) && inDown.width < down.width - 2, "\(inDown) is not a smaller frame in \(down)")
     }
 
+    @Test func aWindowThatKeepsItsSizeIsAskedForItsTileOnlyWhileLearningIt() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        let a = try session.app.open("A")
+        let sim = try session.app.open("Sim")
+        // Like the iOS Simulator, the window takes no other size, and centers itself in a frame it is asked for.
+        try session.app.keepSize(sim, width: 300, height: 500)
+        var frame: Rect?
+        let keeps = try await waitUntil(timeout: .seconds(5)) {
+            frame = E2E.frame(of: sim)
+            return frame.map { abs($0.width - 300) <= 1 } ?? false
+        }
+        try #require(keeps, "Window Sim did not take its size")
+        let size = try #require(frame)
+        try session.startPopMac()
+
+        // Once Pop Mac learned the size, the window gets no more of its tile, and A takes the rest.
+        try await session.expectFrames([
+            a: Rect(area.x, area.y, area.width - size.width, area.height),
+            sim: Rect(area.maxX - size.width, area.y, size.width, size.height),
+        ])
+        // Pop Mac tries a tile three times before it believes a window. It asks at the first steps of each
+        // glide, until the window showed that it keeps its size. It used to ask at every step, and the
+        // window jumped at each one.
+        let asks = try session.app.asks(of: sim)
+        #expect(asks <= 6, "Sim was asked for another size \(asks) times\n\(session.logTail())")
+
+        // Alone, it goes to the top-left corner at its own size, and is asked for no other.
+        try session.app.close(a)
+        try await session.expectFrames([sim: Rect(area.x, area.y, size.width, size.height)])
+        #expect(try session.app.asks(of: sim) == asks)
+    }
+
+    @Test func aWindowZoomedByADoubleClickGoesBackToItsTileEachTime() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        let a = try session.app.open("A")
+        try session.startPopMac()
+        try await session.expectFrames([a: area])
+
+        // A double-click on the title bar of a window that fills the screen gives it its earlier, smaller frame.
+        // Pop Mac took a zoom soon after it had moved the window for the window's answer to its tile,
+        // and left the window small from then on.
+        for zoom in 1 ... 2 {
+            // Pop Mac takes changes during its own glide for the glide's.
+            _ = try await session.expectSteadyFrame(of: a, for: .milliseconds(500))
+            Mouse.doubleClick(at: Point(area.x + area.width / 2, area.y + 10))
+            let zoomed = try await waitUntil(timeout: .seconds(2)) {
+                E2E.frame(of: a).map { !$0.approximatelyEquals(area, tolerance: 1) } ?? false
+            }
+            try #require(zoomed, "Zoom \(zoom) left A at \(String(describing: E2E.frame(of: a)))")
+            try await session.expectFrames([a: area])
+        }
+    }
+
     @Test func restartKeepsTheLayout() async throws {
         let session = try Session()
         defer { session.close() }

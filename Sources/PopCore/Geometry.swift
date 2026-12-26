@@ -183,4 +183,44 @@ public enum Geom {
     public static func roundIncrement(_ value: Double, _ increment: Double) -> Double {
         (value / increment).rounded() * increment
     }
+
+    /// The sides of a window whose length a mouse resize from `original` to `current` changed, although
+    /// the mouse held neither of their edges: the window chose those lengths itself.
+    ///
+    /// The mouse drags at most one edge of each side. The iOS Simulator keeps its aspect ratio: dragged by
+    /// its right edge, it changes its height too, and keeps its vertical center, so its top and bottom
+    /// edges both move, far from the cursor. A drag with ⌥ moves both edges of a normal window too,
+    /// but the cursor holds one of them.
+    public static func sidesChosenByTheWindow(from original: Rect, to current: Rect, cursor: Point) -> (width: Bool, height: Bool) {
+        let tolerance = 2.0
+        let reach = 32.0
+        func chosen(_ start: Double, _ end: Double, _ newStart: Double, _ newEnd: Double, _ cursor: Double) -> Bool {
+            guard abs((newEnd - newStart) - (end - start)) > tolerance else { return false }
+            let bothMoved = abs(newStart - start) > tolerance && abs(newEnd - end) > tolerance
+            let held = abs(cursor - newStart) <= reach || abs(cursor - newEnd) <= reach
+            return bothMoved && !held
+        }
+        return (
+            chosen(original.x, original.maxX, current.x, current.maxX, cursor.x),
+            chosen(original.y, original.maxY, current.y, current.maxY, cursor.y)
+        )
+    }
+
+    /// True if the mouse resized a window from `original` to `current`, false if it moved the window.
+    ///
+    /// A mouse resize keeps the corner opposite the grabbed one in place, so one horizontal and
+    /// one vertical edge stay put. A window that keeps its aspect ratio, like the iOS Simulator,
+    /// moves its other edges to stay centered, so only one edge may stay put, and its size changes.
+    /// In a move every edge moves, even when macOS changes the window's size during the drag.
+    ///
+    /// - Parameter staysOnDisplay: False if the window's center ended on another display. A drag to a
+    ///   smaller display can change the window's size and keep one edge by chance.
+    public static func isMouseResize(from original: Rect, to current: Rect, staysOnDisplay: Bool = true) -> Bool {
+        let near = { (a: Double, b: Double) in abs(a - b) <= 2 }
+        let keepsX = near(current.x, original.x) || near(current.maxX, original.maxX)
+        let keepsY = near(current.y, original.y) || near(current.maxY, original.maxY)
+        if keepsX, keepsY { return true }
+        let resized = !near(current.width, original.width) || !near(current.height, original.height)
+        return staysOnDisplay && resized && (keepsX || keepsY)
+    }
 }

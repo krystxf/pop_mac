@@ -63,6 +63,24 @@ enum Keys {
     }
 }
 
+/// Mouse clicks, sent as if from the mouse.
+enum Mouse {
+    /// Double-clicks at a point of the screen.
+    static func doubleClick(at point: Point) {
+        let location = CGPoint(x: point.x, y: point.y)
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: location, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(50000)
+        for click in 1 ... 2 {
+            for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: location, mouseButton: .left)
+                event?.setIntegerValueField(.mouseEventClickState, value: Int64(click))
+                event?.post(tap: .cghidEventTap)
+                usleep(30000)
+            }
+        }
+    }
+}
+
 /// The app that owns the test windows. See Tests/PopTestApp.
 final class TestApp {
     private let process = Process()
@@ -103,6 +121,12 @@ final class TestApp {
 
     /// Shows a sheet on a window, as a save dialog is, and gives it the focus. Its title is "Sheet".
     func openSheet(on window: TestWindow) throws { try send("sheet \(window.title)") }
+
+    /// Makes a window keep a content size of `width` by `height`, as the iOS Simulator does.
+    func keepSize(_ window: TestWindow, width: Double, height: Double) throws { try send("keep \(window.title) \(width) \(height)") }
+
+    /// How many other sizes a window that keeps its size was asked for.
+    func asks(of window: TestWindow) throws -> Int { try #require(Int(send("asks \(window.title)"))) }
 
     /// The title of the key window, or "-".
     func keyWindow() throws -> String { try send("key") }
