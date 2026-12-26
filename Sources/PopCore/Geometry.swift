@@ -149,6 +149,13 @@ public enum Geom {
         ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).squareRoot()
     }
 
+    /// The distance from a point to the nearest point of a rectangle. It is zero inside the rectangle.
+    public static func distance(_ point: Point, _ rect: Rect) -> Double {
+        let dx = max(rect.x - point.x, 0, point.x - rect.maxX)
+        let dy = max(rect.y - point.y, 0, point.y - rect.maxY)
+        return (dx * dx + dy * dy).squareRoot()
+    }
+
     public static func upwardDistance(_ a: Rect, _ b: Rect) -> Double { distance(a.south, b.north) }
     public static func rightwardDistance(_ a: Rect, _ b: Rect) -> Double { distance(a.west, b.east) }
     public static func downwardDistance(_ a: Rect, _ b: Rect) -> Double { distance(a.north, b.south) }

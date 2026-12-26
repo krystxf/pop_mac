@@ -624,26 +624,66 @@ public final class AutoTiler {
 
     /// The window that a dragged window would attach to if dropped at the cursor.
     public func dropTarget(_ window: WindowID, cursor: Point, key: WorkspaceKey) -> WindowID? {
-        if let found = env.windows(at: cursor, key: key).first(where: { $0 != window && isAttached($0) }) {
+        let fork = forest.attached[window]
+        let elsewhere = fork.map { forest.toplevel(of: $0).workspace != key } ?? false
+        if let found = windowUnder(cursor, key: key, nearest: elsewhere, excluding: { $0 == window }) {
             return found
         }
-        guard let fork = forest.attached[window] else { return nil }
+        // The sibling stands in only on the window's own workspace. Its tile is on another display or Space.
+        guard let fork, !elsewhere else { return nil }
         if case let .window(l) = fork.left, case let .window(r)? = fork.right {
             return l == window ? r : l
         }
         return nil
     }
 
+    /// The tiled window that a drop at the cursor lands on.
+    ///
+    /// It is the window under the cursor, or else the window whose tile holds the cursor:
+    /// a window can be smaller than its tile, like System Settings, which has a maximum width.
+    /// With `nearest`, a cursor in no tile, as in a gap or on the menu bar, lands on the nearest tile.
+    /// A drop on another display or Space uses it, so the window moves there.
+    private func windowUnder(_ cursor: Point, key: WorkspaceKey, nearest: Bool, excluding: (WindowID) -> Bool) -> WindowID? {
+        if let found = env.windows(at: cursor, key: key).first(where: { !excluding($0) && isAttached($0) }) {
+            return found
+        }
+        guard let top = forest.findToplevel(key) else { return nil }
+        let zones = forest.iter(top).compactMap { node -> (window: WindowID, zone: Rect)? in
+            let window: WindowID? = switch node {
+            case let .window(w): excluding(w) ? nil : w
+            // A stack is one tile. Its selected window stands for it, or another one if the selected one is dragged.
+            case let .stack(s): ([s.active] + s.entities).first { !excluding($0) }
+            case .fork: nil
+            }
+            guard let window, let zone = dropZone(of: window) else { return nil }
+            return (window, zone)
+        }
+        if let hit = zones.first(where: { $0.zone.contains(cursor) }) { return hit.window }
+        guard nearest else { return nil }
+        return zones.min { Geom.distance(cursor, $0.zone) < Geom.distance(cursor, $1.zone) }?.window
+    }
+
+    /// The window's tile, which can be larger than the window, or its frame if it has no tile yet.
+    private func tileRect(of window: WindowID) -> Rect? {
+        forest.tileRects[window] ?? env.windowRect(window)
+    }
+
+    /// The window's tile, with the tab bar if the window is stacked.
+    private func dropZone(of window: WindowID) -> Rect? {
+        guard var tile = tileRect(of: window) else { return nil }
+        if findStack(window) != nil {
+            tile.y -= forest.tabHeight
+            tile.height += forest.tabHeight
+        }
+        return tile
+    }
+
     /// The target's place, if the cursor is in the center zone of it.
     ///
     /// A stacked target's place includes its tab bar.
     private func centerTile(of target: WindowID, cursor: Point) -> Rect? {
-        guard var tile = forest.tileRects[target] ?? env.windowRect(target) else { return nil }
-        if findStack(target) != nil {
-            tile.y -= forest.tabHeight
-            tile.height += forest.tabHeight
-        }
-        guard tile.contains(cursor), Geom.nearestSide(cursor, tile, allowCenter: true).1 == .center else { return nil }
+        guard let tile = dropZone(of: target), tile.contains(cursor),
+              Geom.nearestSide(cursor, tile, allowCenter: true).1 == .center else { return nil }
         return tile
     }
 
@@ -690,7 +730,7 @@ public final class AutoTiler {
         let area: Rect
         if findStack(window) == nil, windowsAreSiblings(window, target) != nil {
             area = fork.area
-        } else if let r = env.windowRect(target) {
+        } else if let r = tileRect(of: target) {
             area = r
         } else {
             return nil
@@ -701,7 +741,8 @@ public final class AutoTiler {
 
     /// Handles a tiled window that the user dropped with the mouse.
     ///
-    /// - If the window is dropped onto a window, tile onto it.
+    /// - If the window is dropped onto a window or its tile, tile onto it.
+    /// - If it is dropped on another display or Space, tile onto the nearest tile there.
     /// - If no window is present, tile onto the display.
     /// - Parameter stack: True if a drop on a window's center stacks instead of swaps.
     public func onDrop(_ window: WindowID, cursor: Point, key: WorkspaceKey, viaOverview: Bool = false, stack: Bool = false) {
@@ -724,30 +765,16 @@ public final class AutoTiler {
             return
         }
 
-        var attachTo = env.windows(at: cursor, key: key).first { $0 != window && isAttached($0) }
-
         guard let fork = forest.attached[window] else { return }
 
-        let windowless = largestOnWorkspace(key) == nil
-
-        // If the window is not over anything, assume that it attaches to its sibling.
-        if attachTo == nil {
-            if case let .window(l) = fork.left, case let .window(r)? = fork.right {
-                attachTo = l == window ? r : l
-            } else if !windowless {
-                retile(fork)
-                return
-            }
-        }
-
-        if windowless {
+        if largestOnWorkspace(key) == nil {
             detachWindow(window)
             attachToMonitor(window, key: key)
-        } else if let attachTo {
+        } else if let attachTo = dropTarget(window, cursor: cursor, key: key) {
             place(window, onto: attachTo, cursor: cursor, stack: stack)
         } else {
-            detachWindow(window)
-            attachMonitor()
+            // Not over anything on its own workspace: the window goes back.
+            retile(fork)
         }
     }
 
@@ -774,7 +801,7 @@ public final class AutoTiler {
         }
 
         let isSibling = windowStack == nil && windowsAreSiblings(window, attachTo) != nil
-        guard let attachArea = isSibling ? fork.area : env.windowRect(attachTo) else { return }
+        guard let attachArea = isSibling ? fork.area : tileRect(of: attachTo) else { return }
 
         let (orientation, swapSides) = cursorPlacement(area: attachArea, cursor: cursor)
         let direction: Direction = orientation == .horizontal
@@ -815,7 +842,8 @@ public final class AutoTiler {
 
     /// The window under the cursor that a dragged stack would land on.
     private func dropTarget(of stack: StackNode, cursor: Point, key: WorkspaceKey) -> WindowID? {
-        env.windows(at: cursor, key: key).first { !stack.contains($0) && isAttached($0) }
+        let elsewhere = forest.attached[stack.active].map { forest.toplevel(of: $0).workspace != key } ?? false
+        return windowUnder(cursor, key: key, nearest: elsewhere, excluding: stack.contains)
     }
 
     /// The area that the overlay shows while a stack is dragged by its tab bar.
@@ -830,7 +858,7 @@ public final class AutoTiler {
         if let tile = centerTile(of: target, cursor: cursor) {
             return DropPreview(area: tile, action: merge ? .stack : .swap)
         }
-        guard let area = forest.attached[target] === fork ? fork.area : env.windowRect(target) else { return nil }
+        guard let area = forest.attached[target] === fork ? fork.area : tileRect(of: target) else { return nil }
         return DropPreview(area: dropHalf(of: area, cursor: cursor))
     }
 
