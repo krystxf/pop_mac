@@ -663,14 +663,11 @@ public final class AutoTiler {
         return zones.min { Geom.distance(cursor, $0.zone) < Geom.distance(cursor, $1.zone) }?.window
     }
 
-    /// The window's tile, which can be larger than the window, or its frame if it has no tile yet.
-    private func tileRect(of window: WindowID) -> Rect? {
-        forest.tileRects[window] ?? env.windowRect(window)
-    }
-
-    /// The window's tile, with the tab bar if the window is stacked.
+    /// The window's tile, with the tab bar if the window is stacked, or its frame if it has no tile yet.
+    ///
+    /// The tile can be larger than the window.
     private func dropZone(of window: WindowID) -> Rect? {
-        guard var tile = tileRect(of: window) else { return nil }
+        guard var tile = forest.tileRects[window] ?? env.windowRect(window) else { return nil }
         if findStack(window) != nil {
             tile.y -= forest.tabHeight
             tile.height += forest.tabHeight
@@ -730,7 +727,7 @@ public final class AutoTiler {
         let area: Rect
         if findStack(window) == nil, windowsAreSiblings(window, target) != nil {
             area = fork.area
-        } else if let r = tileRect(of: target) {
+        } else if let r = dropZone(of: target) {
             area = r
         } else {
             return nil
@@ -801,7 +798,7 @@ public final class AutoTiler {
         }
 
         let isSibling = windowStack == nil && windowsAreSiblings(window, attachTo) != nil
-        guard let attachArea = isSibling ? fork.area : tileRect(of: attachTo) else { return }
+        guard let attachArea = isSibling ? fork.area : dropZone(of: attachTo) else { return }
 
         let (orientation, swapSides) = cursorPlacement(area: attachArea, cursor: cursor)
         let direction: Direction = orientation == .horizontal
@@ -858,7 +855,7 @@ public final class AutoTiler {
         if let tile = centerTile(of: target, cursor: cursor) {
             return DropPreview(area: tile, action: merge ? .stack : .swap)
         }
-        guard let area = forest.attached[target] === fork ? fork.area : tileRect(of: target) else { return nil }
+        guard let area = forest.attached[target] === fork ? fork.area : dropZone(of: target) else { return nil }
         return DropPreview(area: dropHalf(of: area, cursor: cursor))
     }
 

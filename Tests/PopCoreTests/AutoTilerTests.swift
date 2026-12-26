@@ -644,6 +644,21 @@ struct AutoTilerTests {
         #expect(env.rects[2] == Rect(800, 0, 800, 1000))
     }
 
+    @Test func dropOnTheTabBarOfAStackShowsAndSplitsTheWholeTile() {
+        env.open(tiler, 1)
+        let other = openNarrowWindowOnSecondDisplay()
+        tiler.toggleStacking(3)
+        #expect(env.rects[3] == Rect(1600, 24, 1000, 776))
+        // Both cursors are on the tab bar. Measured without the bar, the first one is nearest to the top.
+        #expect(tiler.dropPreview(1, cursor: Point(1620, 22), key: other) == .init(area: Rect(1600, 0, 500, 800)))
+        let right = Point(2590, 12)
+        #expect(tiler.dropPreview(1, cursor: right, key: other) == .init(area: Rect(2100, 0, 500, 800)))
+        tiler.onDrop(1, cursor: right, key: other)
+        #expect(env.rects[1] == Rect(2100, 0, 500, 800))
+        // A stack of one window becomes a plain window.
+        #expect(env.rects[3] == Rect(1600, 0, 500, 800))
+    }
+
     @Test func stackDropBesideNarrowWindowOnOtherDisplayMovesThere() {
         env.open(tiler, 1)
         env.open(tiler, 2)
