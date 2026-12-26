@@ -8,6 +8,7 @@ import AppKit
 //                              stays above the other windows, like a picture-in-picture window
 //     close <title>            closes a window
 //     focus <title>            makes the app active and the window key
+//     sheet <title>            shows a sheet with the title "Sheet" on a window, and gives it the focus
 //     key                      answers the title of the key window, or "-"
 //     active                   answers "yes" if the app is the active app, or "no"
 //     move <title> x y w h     sets a frame, in top-left-origin coordinates
@@ -87,6 +88,15 @@ final class TestApp {
         case "focus":
             guard let window = windows[title] else { return "error: no window \(title)" }
             NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            return "ok"
+        case "sheet":
+            guard let window = windows[title] else { return "error: no window \(title)" }
+            let sheet = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false
+            )
+            sheet.title = "Sheet"
+            window.beginSheet(sheet)
             window.makeKeyAndOrderFront(nil)
             return "ok"
         case "key":

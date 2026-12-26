@@ -55,6 +55,7 @@ brew uninstall pop-mac && brew install --cask krystxf/tap/pop-mac
 
 On the first start, macOS asks for Accessibility access.
 Grant it in System Settings > Privacy & Security > Accessibility. Pop Mac starts when access is granted.
+On macOS 27.3 and later, the list is named **System & App Protection Override**.
 
 Releases are signed with a Developer ID and notarized by Apple, so the access stays across updates.
 A build from source without a certificate is signed ad-hoc, and that signature changes with every build.
