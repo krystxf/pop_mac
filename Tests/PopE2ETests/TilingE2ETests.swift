@@ -66,6 +66,25 @@ struct TilingE2ETests {
         try await session.expectKeyWindow(b)
     }
 
+    /// A sheet, such as a save dialog, has the focus instead of its window. The keys act on the window.
+    @Test func superArrowsMoveTheFocusFromAWindowWithASheet() async throws {
+        let session = try Session()
+        defer { session.close() }
+        let area = try session.app.workArea()
+        try session.startPopMac()
+        let a = try session.app.open("A")
+        let b = try session.app.open("B")
+        try await session.expectFrames([a: area.half(.left), b: area.half(.right)])
+        try await session.expectKeyWindow(a, bringForward: true)
+
+        try session.app.openSheet(on: b)
+        #expect(try await waitUntil(timeout: .seconds(5)) { try session.app.keyWindow() == "Sheet" })
+        // The focus moves by events, which take a moment to reach Pop Mac.
+        try await Task.sleep(for: .seconds(1))
+        Keys.superPress(Keys.left)
+        try await session.expectKeyWindow(a)
+    }
+
     @Test func toggleFloatingReturnsTheTile() async throws {
         let session = try Session()
         defer { session.close() }

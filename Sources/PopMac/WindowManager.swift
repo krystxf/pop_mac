@@ -506,7 +506,9 @@ final class WindowManager {
         }
         guard let element = observer.focusedWindow() else { return nil }
         if let id = lookup(element, pid: pid) { return windows[id] }
-        return register(element, observer)
+        if let window = register(element, observer) { return window }
+        // A sheet, such as a save dialog, has the focus instead of the window that it is attached to.
+        return AX.element(element, kAXWindowAttribute).flatMap { lookup($0, pid: pid) }.flatMap { windows[$0] }
     }
 
     private func handle(_ observer: AppObserver, _ event: AXEvent) {
